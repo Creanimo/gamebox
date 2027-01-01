@@ -3,29 +3,49 @@
   "rom_root": "/var/home/gamebox/Emulation/ROMs",
   "systems": {
     "gba": {
-      "extensions": [".gba"],
+      "extensions": [
+        ".gba"
+      ],
       "exe": "/usr/bin/flatpak",
       "app": "org.libretro.RetroArch",
       "core": "mgba_libretro.so",
-      "launch": "run org.libretro.RetroArch -L \"{core}\" \"{rom}\""
+      "launch": "run org.libretro.RetroArch -L \"{core}\" \"{rom}\"",
+      "label": "RetroArch (mGBA)"
     },
     "n64": {
-      "extensions": [".n64", ".z64", ".v64"],
+      "extensions": [
+        ".n64",
+        ".z64",
+        ".v64"
+      ],
       "exe": "/usr/bin/flatpak",
       "app": "org.libretro.RetroArch",
       "core": "mupen64plus_next_libretro.so",
-      "launch": "run org.libretro.RetroArch -L \"{core}\" \"{rom}\""
+      "launch": "run org.libretro.RetroArch -L \"{core}\" \"{rom}\"",
+      "label": "RetroArch (Mupen64Plus-Next)"
     },
     "ps2": {
-      "extensions": [".iso", ".chd", ".bin", ".mdf"],
+      "extensions": [
+        ".iso",
+        ".chd",
+        ".bin",
+        ".mdf"
+      ],
       "exe": "/usr/bin/flatpak",
       "app": "net.pcsx2.PCSX2",
-      "launch": "run net.pcsx2.PCSX2 -nogui \"{rom}\""
+      "launch": "run net.pcsx2.PCSX2 -nogui \"{rom}\"",
+      "label": "PCSX2"
     },
     "wii": {
-      "extensions": [".iso", ".wbfs", ".rvz", ".gcm"],
+      "extensions": [
+        ".iso",
+        ".wbfs",
+        ".rvz",
+        ".gcm"
+      ],
       "exe": "/usr/bin/dolphin-emu",
-      "launch": "--batch --exec=\"{rom}\""
+      "launch": "--batch --exec=\"{rom}\"",
+      "label": "Dolphin (native)"
     }
   }
 }

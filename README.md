@@ -51,8 +51,20 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
 - **Controls:** gamepad A / Enter = confirm, gamepad B / Esc = back to desktop.
   On failure: A retries the failed script, B aborts to the Plasma desktop. During the
   countdown: A starts Steam immediately, B aborts. Keyboard works for debugging.
-- **CLI:** `couchpotato-setup list`, `couchpotato-setup run [--scripts-dir DIR]
-  [--no-gui] [--handoff CMD] [--no-countdown]`, `couchpotato-setup self-test`.
+- **Decisions:** stored per user in `~/.config/couchpotato-setup/config.json`
+  (`rom_root`, `countdown_seconds`). `couchpotato-setup config` prints the file path
+  and current contents.
+- **First-run ROM folder picker:** if `rom_root` is unset, a fullscreen folder browser
+  asks where to discover ROMs. D-pad/arrow keys navigate, A/Enter enters a sub-folder
+  or confirms "[Use this folder]", B/Esc cancels to the desktop. The folder-to-emulator
+  mapping from `rom-systems.json` is displayed read-only above the controls.
+  `--rom-root PATH` sets the folder directly, `--pick-rom-folder` reopens the picker.
+  The choice is exported to startup scripts as `COUCHPOTATO_ROM_ROOT` (and
+  `GAMEBOX_ROM_ROOT` for the scanner).
+- **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
+  `couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD]
+  [--no-countdown] [--rom-root PATH] [--pick-rom-folder]`,
+  `couchpotato-setup self-test`.
   Without pygame (or on SSH), it falls back to a text mode so startup never bricks.
 - **Logs:** `~/.local/state/couchpotato-setup/startup.log`.
 - Requires `python3-pygame` (installed via the `dnf` module). The GUI itself needs
@@ -65,17 +77,18 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   Wiimotes work without flatpak sandbox limitations
 - ROMs live in `/var/home/gamebox/Emulation/ROMs/{gba,n64,ps2,wii}`, BIOS files in
   `/var/home/gamebox/Emulation/BIOS` (PS2 needs your own dump)
-- At every login, before Steam starts, `gamebox-emulation-prep` grants RetroArch and
-  PCSX2 access to the ROM and USB (`/run/media`) paths and runs `gamebox-rom-scan.py`,
-  which regenerates Steam non-Steam shortcuts from the ROM folders. New ROMs appear in
-  Big Picture on the next login; shortcuts not tagged `gamebox` are preserved, and
-  playtime/custom icons of managed shortcuts survive rescans. A backup of the previous
-  `shortcuts.vdf` is kept as `shortcuts.vdf.gamebox-bak`.
+- At every login, the `20-emulation` startup script (run by couchpotato-setup with
+  visible progress) grants RetroArch and PCSX2 access to the selected ROM folder and
+  USB (`/run/media`) paths and runs `gamebox-rom-scan.py`, which regenerates Steam
+  non-Steam shortcuts from the ROM folders. New ROMs appear in Big Picture on the next
+  login; shortcuts not tagged `gamebox` are preserved, and playtime/custom icons of
+  managed shortcuts survive rescans. A backup of the previous `shortcuts.vdf` is kept
+  as `shortcuts.vdf.gamebox-bak`.
 - Cores are baked into the image at build time: `files/scripts/fetch-retroarch-cores.sh`
   downloads mGBA and Mupen64Plus-Next from the libretro buildbot (nightly builds, so
   core versions float with image rebuilds) into `/usr/share/gamebox/retroarch/cores`.
-  On login, `gamebox-emulation-prep` copies them into RetroArch's user core directory
-  only when missing — no manual core download needed. To refresh a core, delete it
+  On login, the `20-emulation` startup script copies them into RetroArch's user core
+  directory only when missing — no manual core download needed. To refresh a core, delete it
   from `~/.var/app/org.libretro.RetroArch/config/retroarch/cores` and log in again.
   ROMs whose core is still missing are skipped with a warning on the console log.
 - Launch commands per system are configured in
@@ -101,6 +114,8 @@ systemctl reboot
 - [ ] Box art automation, save/shader polish, Wiimote validation on hardware
 - [x] Signed images (cosign)
 - [x] couchpotato-setup: modular startup runner with pygame UI
+- [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
+- [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
 

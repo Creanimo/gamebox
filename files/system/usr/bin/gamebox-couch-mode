@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
 set -oue pipefail
 
-/usr/libexec/gamebox-emulation-prep
-
 exec gamescope --fullscreen -- /usr/libexec/gamebox-steam-bigpicture
