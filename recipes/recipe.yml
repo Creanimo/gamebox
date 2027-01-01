@@ -1,0 +1,28 @@
+---
+# yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
+# image will be published to ghcr.io/creanimo/gamebox
+name: gamebox
+description: Fedora Atomic couch gaming appliance - Steam Big Picture, Kodi, RetroArch
+
+# Fedora Atomic + KDE Plasma base
+base-image: ghcr.io/ublue-os/kinoite-main
+image-version: latest
+
+# module configuration, executed in order
+modules:
+  - type: files
+    files:
+      - source: system
+        destination: / # copies files/system/* into the image root
+
+  - type: default-flatpaks
+    configurations:
+      - notify: true
+        scope: system
+        install:
+          - com.valvesoftware.Steam
+          - tv.kodi.Kodi
+          - org.libretro.RetroArch
+          - io.github.antimicrox.antimicrox
+
+  - type: signing # sets up policy & signing files for signed images
