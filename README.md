@@ -123,37 +123,17 @@ systemctl reboot
 
 ## Building an installer ISO
 
-Build an ISO locally with the BlueBuild CLI:
-
 ```bash
-sudo bluebuild generate-iso --iso-name gamebox.iso image ghcr.io/creanimo/gamebox:latest
+sudo bluebuild generate-iso --iso-name gamebox.iso --variant kinoite image ghcr.io/creanimo/gamebox:latest
 ```
 
-The ISO is **installer media**: it installs the image to disk and contains no live
-session of gamebox. The "live system" boot entry starts the *installer environment's*
-live session, not gamebox. After installation the system tracks
-`ghcr.io/creanimo/gamebox:latest` and updates like any other bootc system. Rebuild the
-ISO to pick up a newer image build — it always installs the image as it existed when
-the ISO was generated. ISO files are gitignored (`*.iso`, `*.iso-CHECKSUM`).
-
-### Installer variant and user creation
-
-`generate-iso` accepts `--variant {sway-atomic,kinoite,silverblue,server}` and defaults
-to `sway-atomic`. The variant selects **only the installer environment** — it does not
-change the desktop of the installed image, which is always gamebox. It does change how
-user accounts are created:
-
-- `sway-atomic` (default, recommended): the installer asks for a username and password
-  and creates that account during installation.
-- `kinoite` / `silverblue`: the installer does **not** ask for a user; it relies on
-  first-boot setup (GNOME/KDE initial setup), which gamebox does not ship.
-
-gamebox itself always autologins as the pre-created `gamebox` user (created on boot by
-systemd-sysusers, SDDM autologin) and goes straight into Steam Big Picture — there is
-no login screen, regardless of variant. The account created by the `sway-atomic`
-installer is an additional maintenance account alongside `gamebox`. With
-`--variant kinoite` no extra account is created and only the autologin `gamebox` user
-exists, so keep the default unless you specifically want a KDE-looking installer.
+Always pass `--variant kinoite`: the installer then matches the Kinoite base image and
+skips the user-creation prompt. That prompt is redundant for gamebox — the system
+autologins as the pre-created `gamebox` user (passwordless sudo) straight into Steam
+Big Picture, so an extra installer-created account would never be used. The kinoite
+variant normally relies on first-boot setup, which costs nothing here because there is
+no login screen to get past. Note the ISO is installer media only; it contains no live
+session of gamebox.
 
 ## Roadmap
 
