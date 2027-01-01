@@ -1,0 +1,9 @@
+[Unit]
+Description=Write KDE configuration for the gamebox user
+After=systemd-tmpfiles-setup.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gamebox-home-config
+RemainAfterExit=yes

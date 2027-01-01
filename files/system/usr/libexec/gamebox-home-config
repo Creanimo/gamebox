@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -oue pipefail
+
+home="${GAMEBOX_HOME:-/var/home/gamebox}"
+owner="${GAMEBOX_HOME_OWNER:-gamebox:gamebox}"
+config="$home/.config"
+
+mkdir -p "$config"
+
+if [[ ! -f "$config/kscreenlockerrc" ]]; then
+  printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' > "$config/kscreenlockerrc"
+fi
+
+if [[ ! -f "$config/kdeglobals" ]]; then
+  printf '[KDE Action Restrictions][$i]\naction/lock_screen=false\nlock_screen=false\n' > "$config/kdeglobals"
+fi
+
+chown "$owner" "$home"
+chown -R "$owner" "$config"
