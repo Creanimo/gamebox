@@ -12,7 +12,97 @@ from pathlib import Path
 SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
 USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
 DEFAULT_HANDOFF = "/usr/bin/gamebox-couch-mode"
+DEFAULT_ROM_ROOT = "/var/home/gamebox/Emulation/ROMs"
 EVENTS = ("goal", "progress", "success", "failure")
+
+
+def config_path():
+    return Path(os.environ.get("COUCHPOTATO_CONFIG", Path.home() / ".config/couchpotato-setup/config.json"))
+
+
+def load_config():
+    path = config_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        log(f"could not read {path}: {exc}")
+        return {}
+
+
+def save_config(config):
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(config, indent=2) + "\n")
+    tmp.replace(path)
+    log(f"saved config to {path}")
+
+
+def load_mapping():
+    candidates = []
+    if os.environ.get("GAMEBOX_ROM_CONFIG"):
+        candidates.append(Path(os.environ["GAMEBOX_ROM_CONFIG"]))
+    candidates.append(Path("/etc/gamebox/rom-systems.json"))
+    candidates.append(Path("/usr/share/gamebox/rom-systems.json"))
+    for candidate in candidates:
+        if candidate.exists():
+            try:
+                return json.loads(candidate.read_text())
+            except (OSError, json.JSONDecodeError):
+                return {}
+    return {}
+
+
+def mapping_summary(mapping):
+    lines = []
+    for name, system in mapping.get("systems", {}).items():
+        label = system.get("label") or system.get("app") or system.get("exe", "")
+        lines.append(f"{name.upper()} -> {label}")
+    return lines
+
+
+def export_rom_root(rom_root):
+    os.environ["COUCHPOTATO_ROM_ROOT"] = rom_root
+    os.environ["GAMEBOX_ROM_ROOT"] = rom_root
+
+
+def list_folder_entries(path):
+    path = Path(path)
+    entries = [("select", "[Use this folder]", path)]
+    if path.parent != path:
+        entries.append(("parent", "..", path.parent))
+    try:
+        children = sorted(
+            (child for child in path.iterdir() if child.is_dir() and not child.name.startswith(".")),
+            key=lambda child: child.name.lower(),
+        )
+    except OSError:
+        children = []
+    entries.extend(("enter", child.name + "/", child) for child in children)
+    return entries
+
+
+def resolve_text_rom_root(config, cli_value, force_picker):
+    if cli_value:
+        config["rom_root"] = cli_value
+        save_config(config)
+        return cli_value
+    current = config.get("rom_root")
+    if current and not force_picker:
+        return current
+    default = current or DEFAULT_ROM_ROOT
+    if sys.stdin.isatty():
+        answer = input(f"ROM folder [{default}]: ").strip()
+        chosen = answer or default
+    else:
+        chosen = default
+        log("rom_root not set; using default in non-interactive text mode")
+    config["rom_root"] = chosen
+    save_config(config)
+    return chosen
 
 
 def log(message):
@@ -117,7 +207,75 @@ def run_text(scripts, handoff, countdown):
     return 0
 
 
-def run_gui(scripts, handoff, countdown_seconds):
+def picker_action(pygame, event):
+    if event.type == pygame.KEYDOWN:
+        if event.key == pygame.K_UP:
+            return "up"
+        if event.key == pygame.K_DOWN:
+            return "down"
+        if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+            return "confirm"
+        if event.key == pygame.K_ESCAPE:
+            return "back"
+    elif event.type == pygame.JOYHATMOTION:
+        if event.value[1] > 0:
+            return "up"
+        if event.value[1] < 0:
+            return "down"
+    elif event.type == pygame.JOYBUTTONDOWN:
+        if event.button == 0:
+            return "confirm"
+        if event.button == 1:
+            return "back"
+    return None
+
+
+def run_folder_picker(pygame, screen, font, small, start_dir, mapping_lines):
+    width, height = screen.get_size()
+    clock = pygame.time.Clock()
+    current = Path(start_dir)
+    entries = list_folder_entries(current)
+    selected = 0
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None
+            action = picker_action(pygame, event)
+            if action == "up":
+                selected = (selected - 1) % len(entries)
+            elif action == "down":
+                selected = (selected + 1) % len(entries)
+            elif action == "back":
+                return None
+            elif action == "confirm":
+                kind, _, path = entries[selected]
+                if kind == "select":
+                    return str(path)
+                current = path
+                entries = list_folder_entries(current)
+                selected = 0
+        screen.fill((12, 12, 24))
+        screen.blit(font.render("Choose ROM folder", True, (240, 240, 240)), (40, 30))
+        screen.blit(small.render(str(current), True, (200, 200, 255)), (40, 80))
+        visible = max(1, (height - 380) // 38)
+        offset = max(0, min(selected - visible + 1, len(entries) - visible))
+        for row, (kind, label, _) in enumerate(entries[offset:offset + visible]):
+            index = offset + row
+            y = 130 + row * 38
+            if index == selected:
+                pygame.draw.rect(screen, (50, 50, 90), (30, y - 4, width - 60, 34))
+            screen.blit(small.render(label, True, (255, 255, 255) if index == selected else (190, 190, 190)), (40, y))
+        y = height - 220
+        for line in mapping_lines:
+            screen.blit(small.render(line, True, (160, 200, 160)), (40, y))
+            y += 32
+        hint = small.render("D-pad: navigate   A/Enter: open or use folder   B/Esc: cancel", True, (200, 200, 200))
+        screen.blit(hint, (40, height - 50))
+        pygame.display.flip()
+        clock.tick(30)
+
+
+def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_picker):
     import pygame
 
     pygame.init()
@@ -143,6 +301,25 @@ def run_gui(scripts, handoff, countdown_seconds):
             log(f"handing off to {handoff}")
             return subprocess.call(handoff, shell=True)
         return 0
+
+    rom_root = cli_rom_root or config.get("rom_root")
+    if cli_rom_root:
+        config["rom_root"] = cli_rom_root
+        save_config(config)
+    if force_picker or not rom_root:
+        if rom_root and Path(rom_root).parent.is_dir():
+            start_dir = Path(rom_root).parent
+        elif Path(DEFAULT_ROM_ROOT).parent.is_dir():
+            start_dir = Path(DEFAULT_ROM_ROOT).parent
+        else:
+            start_dir = Path.home()
+        chosen = run_folder_picker(pygame, screen, font, small, start_dir, mapping_summary(load_mapping()))
+        if chosen is None:
+            return finish(False)
+        config["rom_root"] = chosen
+        save_config(config)
+        rom_root = chosen
+    export_rom_root(rom_root)
 
     def start_worker(start):
         state.update(mode="running", failed_index=None, message="", countdown_end=None)
@@ -247,6 +424,7 @@ def self_test():
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        os.environ["COUCHPOTATO_CONFIG"] = str(root / "config.json")
         scripts = root / "scripts"
         scripts.mkdir()
         marker = root / "should-not-exist"
@@ -276,13 +454,29 @@ def self_test():
         for name in ["30-fail", "40-never"]:
             (scripts / name).unlink()
         assert run_text(discover_scripts(scripts), "/bin/true", 0) == 0
+        save_config({"rom_root": "/tmp/roms", "countdown_seconds": 5})
+        assert load_config()["rom_root"] == "/tmp/roms"
+        folder = root / "browse"
+        (folder / "sub").mkdir(parents=True)
+        entries = list_folder_entries(folder)
+        assert entries[0][0] == "select"
+        assert any(entry[0] == "enter" and entry[1] == "sub/" for entry in entries)
+        assert any(entry[0] == "parent" for entry in entries)
+        assert mapping_summary({"systems": {"gba": {"label": "RetroArch (mGBA)"}}}) == ["GBA -> RetroArch (mGBA)"]
+        export_rom_root("/tmp/roms")
+        assert os.environ["COUCHPOTATO_ROM_ROOT"] == "/tmp/roms"
+        assert os.environ["GAMEBOX_ROM_ROOT"] == "/tmp/roms"
+        fresh = {}
+        assert resolve_text_rom_root(fresh, None, False) == DEFAULT_ROM_ROOT
+        assert fresh["rom_root"] == DEFAULT_ROM_ROOT
     print("couchpotato-setup self-test OK")
     return 0
 
 
 def usage():
-    print("usage: couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD] [--no-countdown]")
+    print("usage: couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD] [--no-countdown] [--rom-root PATH] [--pick-rom-folder]")
     print("       couchpotato-setup list [--scripts-dir DIR]")
+    print("       couchpotato-setup config")
     print("       couchpotato-setup self-test")
 
 
@@ -293,6 +487,8 @@ def main(argv):
     no_gui = False
     handoff = os.environ.get("COUCHPOTATO_HANDOFF", DEFAULT_HANDOFF)
     countdown = 3
+    cli_rom_root = None
+    force_picker = False
     index = 0
     while index < len(args):
         arg = args[index]
@@ -306,6 +502,11 @@ def main(argv):
             handoff = args[index]
         elif arg == "--no-countdown":
             countdown = 0
+        elif arg == "--rom-root":
+            index += 1
+            cli_rom_root = args[index]
+        elif arg == "--pick-rom-folder":
+            force_picker = True
         elif arg in ("-h", "--help"):
             usage()
             return 0
@@ -319,6 +520,11 @@ def main(argv):
         for script in discover_scripts(scripts_dir):
             print(script)
         return 0
+    config = load_config()
+    if command == "config":
+        print(config_path())
+        print(json.dumps(config, indent=2))
+        return 0
     if command != "run":
         usage()
         return 2
@@ -327,12 +533,18 @@ def main(argv):
     if not scripts:
         print("couchpotato-setup: no startup scripts found", file=sys.stderr)
         return subprocess.call(handoff, shell=True) if handoff else 0
+    if countdown and "countdown_seconds" in config:
+        countdown = int(config["countdown_seconds"])
     if no_gui:
+        rom_root = resolve_text_rom_root(config, cli_rom_root, force_picker)
+        export_rom_root(rom_root)
         return run_text(scripts, handoff, countdown)
     try:
-        return run_gui(scripts, handoff, countdown)
+        return run_gui(scripts, handoff, countdown, config, cli_rom_root, force_picker)
     except ImportError:
         print("couchpotato-setup: pygame unavailable, using text mode", file=sys.stderr)
+        rom_root = resolve_text_rom_root(config, cli_rom_root, force_picker)
+        export_rom_root(rom_root)
         return run_text(scripts, handoff, countdown)
 
 

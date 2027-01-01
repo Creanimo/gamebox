@@ -158,7 +158,7 @@ def main():
             previous_managed[entry.get("appid")] = entry
         else:
             preserved.append(entry)
-    rom_root = Path(os.environ.get("GAMEBOX_ROM_ROOT", config["rom_root"]))
+    rom_root = Path(os.environ.get("COUCHPOTATO_ROM_ROOT") or os.environ.get("GAMEBOX_ROM_ROOT") or config["rom_root"])
     generated = []
     warnings = set()
     for system_name, system in config["systems"].items():
