@@ -82,6 +82,13 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   failure, and picker screens to PNGs headlessly (SDL dummy driver).
   `COUCHPOTATO_SCREENSHOT_SIZE=3840x2160` renders at 4K; `COUCHPOTATO_THEME` overrides
   the theme module path for development.
+- **Bluefin/pip troubleshooting:** if pip tries to compile pygame and fails on
+  X11/SDL headers (no wheel for the host Python), do not build it on the host. Use a
+  Fedora distrobox (`distrobox create -n gamebox-ui -i
+  registry.fedoraproject.org/fedora-toolbox:latest`, then `distrobox enter gamebox-ui`
+  and `sudo dnf install python3-pygame git`), or try the drop-in `pygame-ce` package
+  with `python3 -m pip install --user --only-binary=:all: pygame-ce`. The screenshot
+  command is identical in both cases.
 - Requires `python3-pygame` (installed via the `dnf` module). The GUI itself needs
   validation on a real Plasma session (fullscreen SDL under Wayland, gamepad mapping).
 ## Emulation
