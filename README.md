@@ -46,9 +46,13 @@ underneath for maintenance.
   Big Picture on the next login; shortcuts not tagged `gamebox` are preserved, and
   playtime/custom icons of managed shortcuts survive rescans. A backup of the previous
   `shortcuts.vdf` is kept as `shortcuts.vdf.gamebox-bak`.
-- First-time setup: start RetroArch once in desktop mode and download the mGBA and
-  Mupen64Plus-Next cores via its Online Updater. ROMs whose core is missing are
-  skipped with a warning on the console log.
+- Cores are baked into the image at build time: `files/scripts/fetch-retroarch-cores.sh`
+  downloads mGBA and Mupen64Plus-Next from the libretro buildbot (nightly builds, so
+  core versions float with image rebuilds) into `/usr/share/gamebox/retroarch/cores`.
+  On login, `gamebox-emulation-prep` copies them into RetroArch's user core directory
+  only when missing — no manual core download needed. To refresh a core, delete it
+  from `~/.var/app/org.libretro.RetroArch/config/retroarch/cores` and log in again.
+  ROMs whose core is still missing are skipped with a warning on the console log.
 - Launch commands per system are configured in
   `/usr/share/gamebox/rom-systems.json`; copy it to `/etc/gamebox/rom-systems.json`
   to override. Automatic box art is not included yet.

@@ -24,6 +24,10 @@ modules:
   - type: akmods
     nvidia-driver: nvidia
 
+  - type: script
+    scripts:
+      - fetch-retroarch-cores.sh
+
   - type: default-flatpaks
     configurations:
       - notify: true
