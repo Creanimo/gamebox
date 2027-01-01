@@ -36,5 +36,13 @@ systemctl reboot
 ## Verification
 
 Images are built by the BlueBuild GitHub Action on every push, PR and daily at
-06:00 UTC. Signed-image verification will be documented here once a
-`SIGNING_SECRET` is configured.
+06:00 UTC.
+
+Builds are currently **unsigned**: the workflow sets `BB_BUILD_NO_SIGN: "true"`
+because no signing key is configured yet. To enable signed images later:
+
+1. Generate a cosign key pair (`cosign generate-key-pair`) on a trusted machine.
+2. Commit the resulting `cosign.pub` to the repo root.
+3. Add the private key as an Actions secret named `SIGNING_SECRET`
+   (Settings -> Secrets and variables -> Actions).
+4. Remove the `BB_BUILD_NO_SIGN` override from `.github/workflows/build.yml`.
