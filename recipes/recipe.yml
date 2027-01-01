@@ -20,9 +20,14 @@ modules:
       packages:
         - gamescope
         - python3-pygame
+        - dolphin-emu
 
   - type: akmods
     nvidia-driver: nvidia
+
+  - type: script
+    scripts:
+      - fetch-retroarch-cores.sh
 
   - type: default-flatpaks
     configurations:
@@ -32,6 +37,7 @@ modules:
           - com.valvesoftware.Steam
           - tv.kodi.Kodi
           - org.libretro.RetroArch
+          - net.pcsx2.PCSX2
           - io.github.antimicrox.antimicrox
 
   - type: signing # sets up policy & signing files for signed images
