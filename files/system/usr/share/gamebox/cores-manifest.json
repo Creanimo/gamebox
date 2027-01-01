@@ -1,0 +1,16 @@
+{
+  "cores": [
+    {
+      "file": "mgba_libretro.so",
+      "version": "2027-01-01",
+      "sha256": "05bae7caf34760145239c315947a9c982780ea90e824a1017a965f9b1efc080a",
+      "url": "https://raw.githubusercontent.com/Creanimo/gamebox/main/files/system/usr/share/gamebox/retroarch/cores/mgba_libretro.so"
+    },
+    {
+      "file": "mupen64plus_next_libretro.so",
+      "version": "2027-01-01",
+      "sha256": "f8cd37ebb40a614bb0a787dd9ab6e402ebe6966b44b45c936b71bbabbbdc7f41",
+      "url": "https://raw.githubusercontent.com/Creanimo/gamebox/main/files/system/usr/share/gamebox/retroarch/cores/mupen64plus_next_libretro.so"
+    }
+  ]
+}

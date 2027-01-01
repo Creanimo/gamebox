@@ -84,13 +84,29 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   login; shortcuts not tagged `gamebox` are preserved, and playtime/custom icons of
   managed shortcuts survive rescans. A backup of the previous `shortcuts.vdf` is kept
   as `shortcuts.vdf.gamebox-bak`.
-- Cores are baked into the image at build time: `files/scripts/fetch-retroarch-cores.sh`
-  downloads mGBA and Mupen64Plus-Next from the libretro buildbot (nightly builds, so
-  core versions float with image rebuilds) into `/usr/share/gamebox/retroarch/cores`.
-  On login, the `20-emulation` startup script copies them into RetroArch's user core
-  directory only when missing — no manual core download needed. To refresh a core, delete it
-  from `~/.var/app/org.libretro.RetroArch/config/retroarch/cores` and log in again.
-  ROMs whose core is still missing are skipped with a warning on the console log.
+- Cores are **pinned and vendored** in the repo at
+  `files/system/usr/share/gamebox/retroarch/cores` (mGBA and Mupen64Plus-Next) and shipped
+  into the image at `/usr/share/gamebox/retroarch/cores` via the files module, so image
+  builds are reproducible and need no network. `files/system/usr/share/gamebox/cores-manifest.json`
+  records each core's version (nightly date), SHA-256 and download URL.
+- On login, `20-emulation` runs `gamebox-core-manager.py sync-image`, which installs missing
+  cores into RetroArch's user core directory and replaces user cores when the image carries a
+  newer version (the previous core is kept as `<core>.gamebox-bak`). A newer user core
+  installed by the updater is never downgraded by an older image. Version state lives in
+  `~/.config/gamebox/cores-state.json`.
+- The `15-core-update` startup script runs `gamebox-core-manager.py check-update`: it fetches
+  the manifest from the repo's `main` branch on GitHub and, when a core there is newer than
+  the installed one, downloads it, verifies the SHA-256 and installs it atomically (previous
+  core kept as `.gamebox-bak`). Successful checks are throttled to once per
+  `GAMEBOX_CORE_UPDATE_INTERVAL` (default 7 days, retries at most hourly), metered connections
+  are skipped, and network or checksum failures never block startup — existing cores keep
+  working. Run `/usr/libexec/gamebox-core-manager.py check-update --now` to check manually and
+  `... --self-test` to verify the manager end to end.
+- To refresh the pinned cores, run `files/scripts/fetch-retroarch-cores.sh` (maintainer tool,
+  not executed during image builds): it downloads the current libretro buildbot nightlies into
+  the vendored directory and rewrites the manifest with fresh dates and checksums. Review and
+  commit the result; devices pick the new cores up via the update check or the next image.
+- ROMs whose core is still missing are skipped with a warning on the console log.
 - Launch commands per system are configured in
   `/usr/share/gamebox/rom-systems.json`; copy it to `/etc/gamebox/rom-systems.json`
   to override. Automatic box art is not included yet.
