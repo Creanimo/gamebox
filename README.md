@@ -121,6 +121,20 @@ bootc switch ghcr.io/creanimo/gamebox:latest
 systemctl reboot
 ```
 
+## Building an installer ISO
+
+```bash
+sudo bluebuild generate-iso --iso-name gamebox.iso --variant kinoite image ghcr.io/creanimo/gamebox:latest
+```
+
+Always pass `--variant kinoite`: the installer then matches the Kinoite base image and
+skips the user-creation prompt. That prompt is redundant for gamebox — the system
+autologins as the pre-created `gamebox` user (passwordless sudo) straight into Steam
+Big Picture, so an extra installer-created account would never be used. The kinoite
+variant normally relies on first-boot setup, which costs nothing here because there is
+no login screen to get past. Note the ISO is installer media only; it contains no live
+session of gamebox.
+
 ## Roadmap
 
 - [x] Scaffold: recipe, build workflow, core flatpaks
