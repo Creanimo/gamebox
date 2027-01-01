@@ -31,18 +31,20 @@ systemctl reboot
 - [ ] Core couch config: `gamebox` user, SDDM autologin, boot-to-Big-Picture
 - [ ] USB automount polish, AntiMicroX profile, non-Steam shortcuts
 - [ ] RetroArch Big Picture shortcuts
-- [ ] Automatic updates, rollback checks, signed images
+- [x] Signed images (cosign)
+- [ ] Automatic updates, rollback checks
 
 ## Verification
 
 Images are built by the BlueBuild GitHub Action on every push, PR and daily at
 06:00 UTC.
 
-Builds are currently **unsigned**: the workflow sets `BB_BUILD_NO_SIGN: "true"`
-because no signing key is configured yet. To enable signed images later:
+Images are signed with [Sigstore cosign](https://www.sigstore.dev/). The private
+key lives in the `SIGNING_SECRET` Actions secret (never committed); the public
+key is committed as `cosign.pub` in the repo root.
 
-1. Generate a cosign key pair (`cosign generate-key-pair`) on a trusted machine.
-2. Commit the resulting `cosign.pub` to the repo root.
-3. Add the private key as an Actions secret named `SIGNING_SECRET`
-   (Settings -> Secrets and variables -> Actions).
-4. Remove the `BB_BUILD_NO_SIGN` override from `.github/workflows/build.yml`.
+Verify an image:
+
+```bash
+cosign verify --key cosign.pub ghcr.io/creanimo/gamebox:latest
+```

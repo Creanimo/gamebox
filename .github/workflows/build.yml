@@ -1,6 +1,4 @@
 name: bluebuild
-env:
-  BB_BUILD_NO_SIGN: "true"
 on:
   schedule:
     - cron:
