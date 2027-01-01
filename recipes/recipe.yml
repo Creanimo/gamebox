@@ -19,6 +19,7 @@ modules:
     install:
       packages:
         - gamescope
+        - python3-pygame
 
   - type: akmods
     nvidia-driver: nvidia

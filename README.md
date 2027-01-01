@@ -32,6 +32,32 @@ underneath for maintenance.
   since the account has no password for an appliance-style autologin setup.
   Remove that drop-in and set a password if you prefer password-authenticated sudo.
 
+## couchpotato-setup
+
+Modular startup runner with a pygame couch UI. At login, the autostart entry runs
+`couchpotato-setup run`, which executes startup scripts one by one, shows their
+progress fullscreen, then counts down ("Starting Steam in 3... 2... 1...") and hands
+off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
+
+- **Script folders:** `/usr/share/couchpotato-setup/scripts` (shipped in the image)
+  and `/etc/couchpotato-setup/scripts` (local additions/overrides). Executable files
+  run in lexicographic order — use numeric prefixes like `10-system-check`. A file in
+  `/etc` with the same name overrides the image version.
+- **Status protocol:** scripts print JSON lines to stdout:
+  `{"event":"goal","message":"..."}`, `{"event":"progress","message":"..."}`,
+  `{"event":"success","message":"..."}`, `{"event":"failure","message":"..."}`.
+  Plain text lines are shown as progress messages. A nonzero exit code or a `failure`
+  event stops the sequence and shows the failure screen.
+- **Controls:** gamepad A / Enter = confirm, gamepad B / Esc = back to desktop.
+  On failure: A retries the failed script, B aborts to the Plasma desktop. During the
+  countdown: A starts Steam immediately, B aborts. Keyboard works for debugging.
+- **CLI:** `couchpotato-setup list`, `couchpotato-setup run [--scripts-dir DIR]
+  [--no-gui] [--handoff CMD] [--no-countdown]`, `couchpotato-setup self-test`.
+  Without pygame (or on SSH), it falls back to a text mode so startup never bricks.
+- **Logs:** `~/.local/state/couchpotato-setup/startup.log`.
+- Requires `python3-pygame` (installed via the `dnf` module). The GUI itself needs
+  validation on a real Plasma session (fullscreen SDL under Wayland, gamepad mapping).
+
 ## Installation
 
 On an existing Fedora Atomic system:
@@ -48,6 +74,8 @@ systemctl reboot
 - [ ] USB automount polish, AntiMicroX profile, non-Steam shortcuts
 - [ ] RetroArch Big Picture shortcuts
 - [x] Signed images (cosign)
+- [x] couchpotato-setup: modular startup runner with pygame UI
+- [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
 
 ## Verification

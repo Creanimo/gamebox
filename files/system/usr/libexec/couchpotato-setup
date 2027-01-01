@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+import json
+import math
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
+USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
+DEFAULT_HANDOFF = "/usr/bin/gamebox-couch-mode"
+EVENTS = ("goal", "progress", "success", "failure")
+
+
+def log(message):
+    try:
+        log_dir = Path.home() / ".local/state/couchpotato-setup"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "startup.log").open("a") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
+def discover_scripts(scripts_dir=None):
+    dirs = [Path(scripts_dir)] if scripts_dir else [SYSTEM_SCRIPTS_DIR, USER_SCRIPTS_DIR]
+    scripts = {}
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.is_file() and not path.name.startswith(".") and os.access(path, os.X_OK):
+                scripts[path.name] = path
+    return [scripts[name] for name in sorted(scripts)]
+
+
+def parse_event(line):
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return {"event": "progress", "message": line}
+    if not isinstance(obj, dict):
+        return {"event": "progress", "message": line}
+    event = obj.get("event", "progress")
+    if event not in EVENTS:
+        event = "progress"
+    return {"event": event, "message": str(obj.get("message", ""))}
+
+
+def execute_scripts(scripts, start, emit):
+    for index in range(start, len(scripts)):
+        script = scripts[index]
+        log(f"starting {script.name}")
+        emit({"type": "start", "index": index, "name": script.name})
+        env = os.environ.copy()
+        env["COUCHPOTATO_SCRIPT_NAME"] = script.name
+        goal = script.name
+        failed_message = None
+        try:
+            proc = subprocess.Popen(
+                [str(script)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env=env,
+            )
+        except OSError as exc:
+            emit({"type": "event", "index": index, "goal": goal, "event": {"event": "failure", "message": str(exc)}})
+            emit({"type": "done", "index": index, "success": False, "message": str(exc)})
+            return index, str(exc)
+        tail = []
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            if not line.strip():
+                continue
+            log(f"{script.name}: {line}")
+            tail = (tail + [line])[-20:]
+            event = parse_event(line)
+            if event["event"] == "goal" and event["message"]:
+                goal = event["message"]
+            if event["event"] == "failure":
+                failed_message = event["message"]
+            emit({"type": "event", "index": index, "goal": goal, "event": event})
+        returncode = proc.wait()
+        success = returncode == 0 and failed_message is None
+        if not success and not failed_message:
+            failed_message = f"exit code {returncode}: {tail[-1] if tail else 'no output'}"
+        log(f"{script.name} finished: success={success} {failed_message or ''}")
+        emit({"type": "done", "index": index, "success": success, "message": failed_message or ""})
+        if not success:
+            return index, failed_message
+    return None, None
+
+
+def run_text(scripts, handoff, countdown):
+    def emit(event):
+        if event["type"] == "start":
+            print(f"\n== {event['name']} ==", flush=True)
+        elif event["type"] == "event":
+            print(f"[{event['event']['event']}] {event['event']['message']}", flush=True)
+        elif event["type"] == "done":
+            print("OK" if event["success"] else f"FAILED: {event['message']}", flush=True)
+
+    failed_index, message = execute_scripts(scripts, 0, emit)
+    if failed_index is not None:
+        print(f"couchpotato-setup: startup failed at {scripts[failed_index].name}: {message}", file=sys.stderr)
+        return 1
+    for remaining in range(countdown, 0, -1):
+        print(f"Starting Steam in {remaining}...", flush=True)
+        time.sleep(1)
+    if handoff:
+        print(f"couchpotato-setup: handing off to {handoff}", flush=True)
+        return subprocess.call(handoff, shell=True)
+    return 0
+
+
+def run_gui(scripts, handoff, countdown_seconds):
+    import pygame
+
+    pygame.init()
+    pygame.joystick.init()
+    for index in range(pygame.joystick.get_count()):
+        pygame.joystick.Joystick(index).init()
+    screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    pygame.display.set_caption("couchpotato-setup")
+    width, height = screen.get_size()
+    font = pygame.font.Font(None, 40)
+    big = pygame.font.Font(None, 110)
+    small = pygame.font.Font(None, 30)
+    clock = pygame.time.Clock()
+    statuses = [{"state": "pending", "goal": script.name, "message": ""} for script in scripts]
+    events = queue.Queue()
+    state = {"mode": "running", "failed_index": None, "message": "", "countdown_end": None}
+    symbols = {"pending": "[ ]", "running": "[~]", "success": "[x]", "failed": "[!]"}
+    colors = {"pending": (160, 160, 160), "running": (255, 210, 80), "success": (120, 220, 120), "failed": (255, 110, 110)}
+
+    def finish(run_handoff):
+        pygame.quit()
+        if run_handoff and handoff:
+            log(f"handing off to {handoff}")
+            return subprocess.call(handoff, shell=True)
+        return 0
+
+    def start_worker(start):
+        state.update(mode="running", failed_index=None, message="", countdown_end=None)
+        for index in range(start, len(statuses)):
+            statuses[index] = {"state": "pending", "goal": scripts[index].name, "message": ""}
+        threading.Thread(target=execute_scripts, args=(scripts, start, events.put), daemon=True).start()
+
+    def handle(event):
+        if event["type"] == "start":
+            statuses[event["index"]].update(state="running", goal=event["name"], message="")
+        elif event["type"] == "event":
+            status = statuses[event["index"]]
+            status["goal"] = event.get("goal", status["goal"])
+            status["message"] = event["event"]["message"]
+        elif event["type"] == "done":
+            index = event["index"]
+            if event["success"]:
+                statuses[index]["state"] = "success"
+                if not statuses[index]["message"]:
+                    statuses[index]["message"] = "Done"
+            else:
+                statuses[index]["state"] = "failed"
+                statuses[index]["message"] = event["message"]
+                state.update(mode="failed", failed_index=index, message=event["message"])
+
+    def input_actions(event):
+        confirm = back = False
+        if event.type == pygame.KEYDOWN:
+            confirm = event.key in (pygame.K_RETURN, pygame.K_SPACE)
+            back = event.key == pygame.K_ESCAPE
+        elif event.type == pygame.JOYBUTTONDOWN:
+            confirm = event.button == 0
+            back = event.button == 1
+        return confirm, back
+
+    def draw():
+        screen.fill((12, 12, 24))
+        screen.blit(font.render("couchpotato-setup", True, (240, 240, 240)), (40, 30))
+        y = 100
+        for status in statuses:
+            if y > height - 220:
+                break
+            line = f"{symbols[status['state']]} {status['goal']}"
+            if status["message"]:
+                line += f" - {status['message']}"
+            screen.blit(small.render(line[:130], True, colors[status["state"]]), (40, y))
+            y += 42
+        if state["mode"] == "failed":
+            screen.blit(font.render("Startup failed", True, (255, 110, 110)), (40, height - 190))
+            words = state["message"].split()
+            line = ""
+            messages = []
+            for word in words:
+                if len(line) + len(word) > 95:
+                    messages.append(line)
+                    line = ""
+                line += word + " "
+            messages.append(line)
+            for offset, message in enumerate(messages[:3]):
+                screen.blit(small.render(message, True, (240, 200, 200)), (40, height - 140 + offset * 34))
+            screen.blit(small.render("Gamepad A / Enter: retry    Gamepad B / Esc: desktop", True, (200, 200, 200)), (40, height - 50))
+        elif state["mode"] == "countdown":
+            remaining = max(1, math.ceil(state["countdown_end"] - time.monotonic()))
+            text = big.render(f"Starting Steam in {remaining}", True, (240, 240, 240))
+            screen.blit(text, text.get_rect(center=(width // 2, height // 2)))
+            hint = small.render("Gamepad A / Enter: start now    Gamepad B / Esc: desktop", True, (200, 200, 200))
+            screen.blit(hint, hint.get_rect(center=(width // 2, height - 60)))
+        else:
+            screen.blit(small.render("Startup in progress...", True, (200, 200, 200)), (40, height - 50))
+        pygame.display.flip()
+
+    start_worker(0)
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return finish(False)
+            confirm, back = input_actions(event)
+            if state["mode"] == "failed":
+                if confirm:
+                    start_worker(state["failed_index"])
+                elif back:
+                    return finish(False)
+            elif state["mode"] == "countdown":
+                if confirm:
+                    return finish(True)
+                elif back:
+                    return finish(False)
+        while True:
+            try:
+                handle(events.get_nowait())
+            except queue.Empty:
+                break
+        if state["mode"] == "running" and statuses and all(s["state"] == "success" for s in statuses):
+            state.update(mode="countdown", countdown_end=time.monotonic() + countdown_seconds)
+        if state["mode"] == "countdown" and time.monotonic() >= state["countdown_end"]:
+            return finish(True)
+        draw()
+        clock.tick(30)
+
+
+def self_test():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scripts = root / "scripts"
+        scripts.mkdir()
+        marker = root / "should-not-exist"
+
+        def write_script(name, content):
+            path = scripts / name
+            path.write_text(content)
+            path.chmod(0o755)
+
+        write_script("10-ok", "#!/bin/sh\nprintf '{\"event\":\"goal\",\"message\":\"Doing ok\"}\\n'\nprintf '{\"event\":\"progress\",\"message\":\"halfway\"}\\n'\nprintf '{\"event\":\"success\",\"message\":\"ok done\"}\\n'\n")
+        write_script("20-plain", "#!/bin/sh\necho plain output line\n")
+        write_script("30-fail", "#!/bin/sh\nprintf '{\"event\":\"failure\",\"message\":\"boom\"}\\n'\nexit 1\n")
+        write_script("40-never", f"#!/bin/sh\ntouch {marker}\n")
+        found = discover_scripts(scripts)
+        assert [p.name for p in found] == ["10-ok", "20-plain", "30-fail", "40-never"]
+        assert parse_event('{"event":"goal","message":"x"}')["event"] == "goal"
+        assert parse_event("not json")["event"] == "progress"
+        assert parse_event('{"event":"bogus"}')["event"] == "progress"
+        events = []
+        failed_index, message = execute_scripts(found, 0, events.append)
+        assert failed_index == 2 and message == "boom"
+        assert not marker.exists(), "script after failure should not run"
+        assert any(e.get("event", {}).get("event") == "goal" for e in events if e["type"] == "event")
+        handoff_marker = root / "handoff-ran"
+        assert run_text(found, f"touch {handoff_marker}", 0) == 1
+        assert not handoff_marker.exists(), "handoff must not run after failure"
+        for name in ["30-fail", "40-never"]:
+            (scripts / name).unlink()
+        assert run_text(discover_scripts(scripts), "/bin/true", 0) == 0
+    print("couchpotato-setup self-test OK")
+    return 0
+
+
+def usage():
+    print("usage: couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD] [--no-countdown]")
+    print("       couchpotato-setup list [--scripts-dir DIR]")
+    print("       couchpotato-setup self-test")
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "run"
+    args = argv[2:]
+    scripts_dir = None
+    no_gui = False
+    handoff = os.environ.get("COUCHPOTATO_HANDOFF", DEFAULT_HANDOFF)
+    countdown = 3
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--scripts-dir":
+            index += 1
+            scripts_dir = args[index]
+        elif arg == "--no-gui":
+            no_gui = True
+        elif arg == "--handoff":
+            index += 1
+            handoff = args[index]
+        elif arg == "--no-countdown":
+            countdown = 0
+        elif arg in ("-h", "--help"):
+            usage()
+            return 0
+        else:
+            usage()
+            return 2
+        index += 1
+    if command == "self-test":
+        return self_test()
+    if command == "list":
+        for script in discover_scripts(scripts_dir):
+            print(script)
+        return 0
+    if command != "run":
+        usage()
+        return 2
+    scripts = discover_scripts(scripts_dir)
+    log(f"run requested with {len(scripts)} scripts")
+    if not scripts:
+        print("couchpotato-setup: no startup scripts found", file=sys.stderr)
+        return subprocess.call(handoff, shell=True) if handoff else 0
+    if no_gui:
+        return run_text(scripts, handoff, countdown)
+    try:
+        return run_gui(scripts, handoff, countdown)
+    except ImportError:
+        print("couchpotato-setup: pygame unavailable, using text mode", file=sys.stderr)
+        return run_text(scripts, handoff, countdown)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

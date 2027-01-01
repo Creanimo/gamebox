@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Couchpotato Setup
+Comment=Modular startup sequence with couch UI
+Exec=/usr/libexec/couchpotato-setup run
+OnlyShowIn=KDE;
+X-GNOME-Autostart-enabled=true

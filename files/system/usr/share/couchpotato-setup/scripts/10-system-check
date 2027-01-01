@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -oue pipefail
+
+emit() { printf '{"event":"%s","message":"%s"}\n' "$1" "$2"; }
+
+emit goal "Checking couch system"
+for cmd in gamescope flatpak python3; do
+  emit progress "Checking $cmd"
+  if ! command -v "$cmd" > /dev/null; then
+    emit failure "$cmd is missing"
+    exit 1
+  fi
+done
+emit success "System ready"
