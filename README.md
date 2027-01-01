@@ -56,15 +56,19 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   On failure: A retries the failed script, B aborts to the Plasma desktop. During the
   countdown: A starts Steam immediately, B aborts. Keyboard works for debugging.
 - **Decisions:** stored per user in `~/.config/couchpotato-setup/config.json`
-  (`rom_root`, `countdown_seconds`). `couchpotato-setup config` prints the file path
-  and current contents.
-- **First-run ROM folder picker:** if `rom_root` is unset, a fullscreen folder browser
-  asks where to discover ROMs. D-pad/arrow keys navigate, A/Enter enters a sub-folder
-  or confirms "[Use this folder]", B/Esc cancels to the desktop. The folder-to-emulator
+  (`rom_root` for legacy setups, `library_root` for versioned Gamebox Libraries, and
+  `countdown_seconds`). `couchpotato-setup config` prints the file path and current
+  contents.
+- **First-run ROM folder picker:** if `library_root` and `rom_root` are unset, a
+  fullscreen folder browser asks where to discover ROMs. D-pad/arrow keys navigate,
+  A/Enter enters a sub-folder or confirms "[Use this folder]", B/Esc cancels to the desktop. The folder-to-emulator
   mapping from `rom-systems.json` is displayed read-only above the controls.
   `--rom-root PATH` sets the folder directly, `--pick-rom-folder` reopens the picker.
   The choice is exported to startup scripts as `COUCHPOTATO_ROM_ROOT` (and
-  `GAMEBOX_ROM_ROOT` for the scanner).
+  `GAMEBOX_ROM_ROOT` for the scanner). A configured `library_root` instead derives
+  `<library_root>/ROMs` and exports the library identity for validation.
+- **Gamebox Library:** the versioned configuration, marker format, availability
+  rules, and phased rollout are documented in [docs/gamebox-library.md](docs/gamebox-library.md).
 - **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
   `couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD]
   [--no-countdown] [--rom-root PATH] [--pick-rom-folder]`,
@@ -103,6 +107,10 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   login; shortcuts not tagged `gamebox` are preserved, and playtime/custom icons of
   managed shortcuts survive rescans. A backup of the previous `shortcuts.vdf` is kept
   as `shortcuts.vdf.gamebox-bak`.
+- The scanner accepts legacy `rom_root` settings and versioned `library_root` settings.
+  Missing paths, invalid settings, mismatched library markers, wrong filesystem UUIDs,
+  and unusable permissions stop the scan before shortcuts are read or written. New
+  library mode requires a `.gamebox-library` marker with a matching library ID.
 - Cores are **pinned and vendored** in the repo at
   `files/system/usr/share/gamebox/retroarch/cores` (mGBA and Mupen64Plus-Next) and shipped
   into the image at `/usr/share/gamebox/retroarch/cores` via the files module, so image
@@ -165,11 +173,22 @@ session of gamebox.
 - [x] couchpotato-setup: modular startup runner with pygame UI
 - [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
 - [x] Dark aurora theme, terminal-log UI, configurable accent, 4K scaling, PNG screenshots
+- [x] Gamebox Library phase 1: versioned configuration and fail-closed ROM scanning
+- [ ] Gamebox Library phase 2: internal fallback and startup availability UI
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
 
 ## Verification
+
+Run the Python self-tests from the repository root:
+
+```bash
+python3 -B files/system/usr/libexec/gamebox_library.py --self-test
+python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
+python3 -B files/system/usr/libexec/couchpotato-setup self-test
+python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
+```
 
 Images are built by the BlueBuild GitHub Action on every push, PR and daily at
 06:00 UTC.

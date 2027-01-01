@@ -1,0 +1,235 @@
+# Gamebox Library
+
+Gamebox Library is the known location for bulk user content. It gives Steam, emulation, and Kodi one logical storage location without making applications manage disk discovery, mounting, or availability.
+
+This document is the implementation plan and session handoff. Complete one phase at a time, update the phase status and handoff section, and run the verification commands before stopping.
+
+## Product decisions
+
+- The library contains ROMs, Steam game data, movies, TV, music, and similar user content.
+- Saves, save states, BIOS files, shaders, caches, and application configuration remain app-managed, normally under `/var/home/gamebox`.
+- Internal storage and an HDD are equivalent library locations. Internal storage is a first-class fallback, not a reduced-functionality mode.
+- Applications consume a configured `library_root`; they do not independently discover storage devices.
+- The desired location and current availability are separate. A temporarily missing HDD must not rewrite the configured location.
+- Changing between internal and external storage is an explicit Settings action. Automatic failover and automatic migration are not allowed.
+- Formatting or erasing a disk always requires separate, explicit confirmation. Existing filesystems are adopted without erasure when possible.
+- An unavailable library must never cause a ROM rescan or a shortcut rewrite. There is no user-facing “scan anyway” or “reset library” option.
+- “Start Steam Anyway” is a session-only choice. It skips library-dependent work without changing the saved location.
+- Steam retains control of its own library metadata and game moves. Gamebox must not move Steam games behind Steam's back.
+
+## Library contract
+
+Both internal and external locations use the same relative layout:
+
+```text
+Gamebox Library
+├── .gamebox-library
+├── ROMs
+│   ├── gba
+│   ├── n64
+│   ├── ps2
+│   └── wii
+├── Steam
+├── Movies
+├── TV
+└── Music
+```
+
+Planned location roots:
+
+- Internal: `/var/home/gamebox/GameboxLibrary`
+- HDD: `/var/mnt/gamebox`
+
+Derived application paths:
+
+- ROM scanner and emulators: `<library_root>/ROMs`
+- Steam game data: `<library_root>/Steam`, with Steam creating and managing `steamapps`
+- Kodi sources: `<library_root>/Movies`, `<library_root>/TV`, and `<library_root>/Music`
+
+Use real configured paths for Flatpak filesystem access. A home-directory symlink alone is not sufficient.
+
+## Configuration contract
+
+Existing installations may contain only `rom_root`. This is legacy compatibility mode and must continue to work.
+
+Version 1 library settings use this shape:
+
+```json
+{
+  "config_version": 1,
+  "library_root": "/var/mnt/gamebox",
+  "library_device_uuid": "filesystem-uuid-for-an-external-library",
+  "library_id": "stable-random-library-id"
+}
+```
+
+- `library_root` is the desired location and remains unchanged during temporary outages.
+- `library_id` matches the ID in `.gamebox-library` and prevents a different disk from being accepted at the same path.
+- `library_device_uuid` is required for an externally provisioned HDD and optional for an internal library.
+- `rom_root` is derived as `<library_root>/ROMs` in library mode.
+- Explicit legacy ROM-path overrides remain supported for compatibility.
+- Invalid or unsupported library settings fail closed rather than falling back to an empty location.
+
+The marker file contains:
+
+```json
+{
+  "format_version": 1,
+  "library_id": "stable-random-library-id"
+}
+```
+
+Legacy mode does not require a marker, but it still refuses to scan when the configured ROM directory is missing or inaccessible. It cannot distinguish a disconnected disk from a stale mount-point directory that still contains matching folders. Full wrong-disk and stale-mount protection therefore applies to versioned library mode; migrating existing external libraries is a Phase 2/3 priority. New library mode requires the directory layout, marker, matching library ID, expected filesystem UUID when configured, and usable permissions.
+
+System-level mount metadata may live outside the per-user Couchpotato settings. There must still be one logical library choice, with application-specific configuration derived from it.
+
+## Availability behavior
+
+The startup checker distinguishes at least these states:
+
+- **Ready:** the expected library is mounted where applicable, identifiable, readable, and writable.
+- **Unavailable:** the configured device, mount, root, or marker is missing or does not match.
+- **Degraded:** the library is read-only, has incorrect permissions, or otherwise cannot be used safely.
+- **Legacy:** an existing `rom_root` configuration is in compatibility mode; missing paths still fail closed.
+
+For an unavailable or degraded external library, Couchpotato will eventually offer Retry, Start Steam Anyway, and Return to Desktop. Starting Steam anyway skips only library-dependent work and leaves shortcuts untouched. This UI is Phase 2; until then, validation failure may block startup.
+
+The ROM scanner independently enforces the same safety rules. A UI bypass must never be able to make the scanner write shortcuts for an unavailable library.
+
+## Phases
+
+Each phase should be independently committable and shippable. Do not combine later-phase UI or provisioning work into an earlier phase unless the plan is explicitly updated.
+
+### Phase 1 — Library model and data-loss protection
+
+Status: **complete**
+
+Tasks:
+
+- [x] Add a shared, dependency-free library configuration and validation helper.
+- [x] Support versioned `library_root` settings and derive the ROM path from them.
+- [x] Preserve existing `rom_root` settings and environment overrides in legacy mode.
+- [x] Add marker, library ID, filesystem UUID, path, and permission validation.
+- [x] Make ROM scanning fail before reading or writing shortcuts when validation fails.
+- [x] Make invalid library settings fail closed in Couchpotato and the scanner.
+- [x] Add self-tests for legacy compatibility, valid libraries, missing paths, incomplete layouts, missing or mismatched markers, wrong filesystem UUIDs, invalid settings, and read-only libraries.
+- [x] Document the new configuration and verification commands.
+
+Exit criteria:
+
+- Existing legacy configurations still scan successfully when their ROM directory is available.
+- Valid version 1 libraries scan through the derived `<library_root>/ROMs` path.
+- Every unavailable or invalid library test leaves an existing `shortcuts.vdf` byte-for-byte unchanged.
+- No disk formatting, mounting, internal-library provisioning, Steam library registration, Kodi configuration, or availability UI is included.
+
+Implementation notes:
+
+- `files/system/usr/libexec/gamebox_library.py` owns settings loading, library resolution, marker validation, filesystem UUID lookup, and permission checks.
+- `gamebox-rom-scan.py` resolves and validates the library before looking up Steam userdata or reading `shortcuts.vdf`.
+- `couchpotato-setup` derives ROM paths for versioned libraries. Explicit legacy picker and `--rom-root` choices remove library identity fields and retain the old override behavior.
+- `GAMEBOX_LIBRARY_ROOT`, `GAMEBOX_LIBRARY_ID`, and `GAMEBOX_LIBRARY_DEVICE_UUID` carry versioned identity to startup scripts. Legacy ROM environment variables remain supported.
+- Legacy mode cannot detect every stale mount point because it has no recorded device identity. Do not claim full outage protection for legacy external paths; migrate them to versioned libraries in the next phases.
+- Verification passed: all four Python self-tests, compilation of changed Python files, `bash -n` for shell scripts, and `git diff --check`. Real mount, device, and gamepad testing remains for the relevant later phases.
+
+### Phase 2 — Internal fallback and startup availability UI
+
+Status: **not started**
+
+Tasks:
+
+- [ ] Provision `/var/home/gamebox/GameboxLibrary` with the standard layout and marker.
+- [ ] Make internal storage the default when no external library is selected.
+- [ ] Migrate or compatibly interpret existing home-directory ROM locations.
+- [ ] Add the Couchpotato availability checker before library-dependent startup scripts.
+- [ ] Add Retry, Start Steam Anyway, and Return to Desktop choices.
+- [ ] Skip only library-dependent work when Start Steam Anyway is selected.
+- [ ] Keep the saved external location unchanged across reboots and outages.
+- [ ] Add GUI, text-mode, and scanner integration tests.
+
+Exit criteria:
+
+- A fresh system without an HDD works entirely on internal storage.
+- An unavailable HDD produces the availability screen and never invokes the scanner.
+- Start Steam Anyway leaves shortcuts unchanged and does not persist a location change.
+- Retry can recover without rebooting.
+
+### Phase 3 — HDD discovery, provisioning, and first-boot onboarding
+
+Status: **not started**
+
+Tasks:
+
+- [ ] Add privileged storage helpers for discovery, formatting, persistent mounting, ownership, and folder creation.
+- [ ] Exclude system, installer, and removable disks from automatic recommendations.
+- [ ] Handle multiple disks and existing filesystems without silent selection or erasure.
+- [ ] Require separate confirmation before erasing any disk.
+- [ ] Mount external libraries by filesystem UUID with non-blocking boot behavior.
+- [ ] Generate and store the library ID and marker.
+- [ ] Replace the first-run ROM-folder question with a Gamebox Library location choice.
+- [ ] Test fresh install, reboot persistence, cancellation, existing data, and multiple-disk cases.
+
+Exit criteria:
+
+- A user can set up one eligible HDD from the couch UI without using a shell.
+- No destructive action occurs without explicit confirmation.
+- The configured library survives reboot and validates after mounting.
+- Declining setup leaves the Phase 2 internal fallback fully functional.
+
+### Phase 4 — Steam, emulation, and Kodi integration
+
+Status: **not started**
+
+Tasks:
+
+- [ ] Derive emulator and Flatpak filesystem permissions from `library_root`.
+- [ ] Prepare Steam library storage and Flatpak access.
+- [ ] Prefer guided Steam Storage setup initially; automate `libraryfolders.vdf` only after real-hardware validation and only while Steam is stopped.
+- [ ] Preserve existing Steam libraries and internally installed games.
+- [ ] Add idempotent Kodi sources and Flatpak access for media folders.
+- [ ] Prevent Kodi and ROM scans while the library is unavailable.
+- [ ] Validate launching ROM shortcuts through Steam from both internal and external libraries.
+
+Exit criteria:
+
+- ROMs, Steam games, and media use the same configured library root.
+- Application state remains under home.
+- Missing storage does not trigger application library rescans or remove existing configuration.
+
+### Phase 5 — Ongoing storage management and migration
+
+Status: **not started**
+
+Tasks:
+
+- [ ] Add Settings → Storage with location, device, availability, and free-space information.
+- [ ] Add explicit internal ↔ HDD location changes.
+- [ ] Add checked copy/migrate workflows with progress and free-space validation.
+- [ ] Keep original files until a migration is verified and confirmed.
+- [ ] Use Steam's own mechanisms for Steam game movement.
+- [ ] Consider hotplug handling and safe removal only after the preceding phases are stable.
+
+Exit criteria:
+
+- Users can change library locations without shell access or silent data movement.
+- Failed migrations leave the original configuration and files intact.
+
+## Verification
+
+Run the relevant self-tests after every phase:
+
+```bash
+python3 -B files/system/usr/libexec/gamebox_library.py --self-test
+python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
+python3 -B files/system/usr/libexec/couchpotato-setup self-test
+python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
+```
+
+Also run `bash -n` on changed shell scripts and compile changed Python files. GUI changes require headless screenshot coverage where practical and validation in a real Plasma session with a gamepad. Storage provisioning requires real-hardware or virtual-machine testing; self-tests alone are not sufficient.
+
+## Current handoff
+
+- Last completed phase: 1 — library model and data-loss protection.
+- Current phase: 2 — internal fallback and startup availability UI.
+- Next action: provision the internal Gamebox Library and marker, define migration for existing `/var/home/gamebox/Emulation/ROMs` content, then add the startup availability checker and its GUI/text-mode tests.
+- Preserve the Phase 1 scanner guard as an independent safety boundary; the new UI must never be the only protection against an unavailable-library rescan.
+- Steam registration decision: deferred to Phase 4; guided Steam Storage setup is the current recommendation.

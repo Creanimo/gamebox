@@ -10,6 +10,8 @@ import threading
 import time
 from pathlib import Path
 
+import gamebox_library
+
 SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
 USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
 DEFAULT_HANDOFF = "/usr/bin/gamebox-couch-mode"
@@ -32,15 +34,7 @@ def log(message):
 
 
 def load_config():
-    path = config_path()
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text())
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError) as exc:
-        log(f"could not read {path}: {exc}")
-        return {}
+    return gamebox_library.load_settings(config_path())
 
 
 def save_config(config):
@@ -50,6 +44,17 @@ def save_config(config):
     tmp.write_text(json.dumps(config, indent=2) + "\n")
     tmp.replace(path)
     log(f"saved config to {path}")
+
+
+def configured_rom_root(config):
+    library = gamebox_library.library_from_settings(config)
+    return str(library.rom_root) if library else config.get("rom_root")
+
+
+def store_legacy_rom_root(config, rom_root):
+    config["rom_root"] = rom_root
+    for key in gamebox_library.LIBRARY_SETTING_KEYS:
+        config.pop(key, None)
 
 
 def load_mapping():
@@ -75,9 +80,20 @@ def mapping_summary(mapping):
     return lines
 
 
-def export_rom_root(rom_root):
+def export_rom_root(rom_root, config=None):
     os.environ["COUCHPOTATO_ROM_ROOT"] = rom_root
     os.environ["GAMEBOX_ROM_ROOT"] = rom_root
+    library = gamebox_library.library_from_settings(config or {})
+    if library and Path(rom_root) == library.rom_root:
+        os.environ["GAMEBOX_LIBRARY_ROOT"] = str(library.root)
+        os.environ["GAMEBOX_LIBRARY_ID"] = library.library_id
+        if library.device_uuid:
+            os.environ["GAMEBOX_LIBRARY_DEVICE_UUID"] = library.device_uuid
+        else:
+            os.environ.pop("GAMEBOX_LIBRARY_DEVICE_UUID", None)
+    else:
+        for key in ("GAMEBOX_LIBRARY_ROOT", "GAMEBOX_LIBRARY_ID", "GAMEBOX_LIBRARY_DEVICE_UUID"):
+            os.environ.pop(key, None)
 
 
 def list_folder_entries(path):
@@ -98,10 +114,10 @@ def list_folder_entries(path):
 
 def resolve_text_rom_root(config, cli_value, force_picker):
     if cli_value:
-        config["rom_root"] = cli_value
+        store_legacy_rom_root(config, cli_value)
         save_config(config)
         return cli_value
-    current = config.get("rom_root")
+    current = configured_rom_root(config)
     if current and not force_picker:
         return current
     default = current or DEFAULT_ROM_ROOT
@@ -111,7 +127,7 @@ def resolve_text_rom_root(config, cli_value, force_picker):
     else:
         chosen = default
         log("rom_root not set; using default in non-interactive text mode")
-    config["rom_root"] = chosen
+    store_legacy_rom_root(config, chosen)
     save_config(config)
     return chosen
 
@@ -300,9 +316,9 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
             return subprocess.call(handoff, shell=True)
         return 0
 
-    rom_root = cli_rom_root or config.get("rom_root")
+    rom_root = cli_rom_root or configured_rom_root(config)
     if cli_rom_root:
-        config["rom_root"] = cli_rom_root
+        store_legacy_rom_root(config, cli_rom_root)
         save_config(config)
     if force_picker or not rom_root:
         if rom_root and Path(rom_root).parent.is_dir():
@@ -314,14 +330,14 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
         chosen = run_folder_picker(pygame, screen, theme, start_dir, mapping_summary(load_mapping()))
         if chosen is None:
             return finish(False)
-        config["rom_root"] = chosen
+        store_legacy_rom_root(config, chosen)
         save_config(config)
         rom_root = chosen
         add_line("success", f"ROM folder set: {rom_root}")
         add_line("info", f"Config saved to {config_path()}", "muted")
     else:
         add_line("info", f"ROM folder: {rom_root}", "muted")
-    export_rom_root(rom_root)
+    export_rom_root(rom_root, config)
 
     def start_worker(start):
         state.update(mode="running", failed_index=None, message="", countdown_end=None, last_countdown=None)
@@ -465,9 +481,20 @@ def render_screenshots(out_dir, config):
 
 
 def self_test():
+    import contextlib
+    import io
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        for key in (
+            "COUCHPOTATO_ROM_ROOT",
+            "GAMEBOX_ROM_ROOT",
+            "GAMEBOX_LIBRARY_ROOT",
+            "GAMEBOX_LIBRARY_ID",
+            "GAMEBOX_LIBRARY_DEVICE_UUID",
+        ):
+            os.environ.pop(key, None)
+        os.environ["HOME"] = str(root / "home")
         os.environ["COUCHPOTATO_CONFIG"] = str(root / "config.json")
         scripts = root / "scripts"
         scripts.mkdir()
@@ -510,9 +537,33 @@ def self_test():
         export_rom_root("/tmp/roms")
         assert os.environ["COUCHPOTATO_ROM_ROOT"] == "/tmp/roms"
         assert os.environ["GAMEBOX_ROM_ROOT"] == "/tmp/roms"
+        assert "GAMEBOX_LIBRARY_ROOT" not in os.environ
+        library_config = {
+            "config_version": 1,
+            "library_root": "/tmp/library",
+            "library_id": "library-one",
+        }
+        assert configured_rom_root(library_config) == "/tmp/library/ROMs"
+        assert resolve_text_rom_root(library_config, None, False) == "/tmp/library/ROMs"
+        assert "rom_root" not in library_config
+        export_rom_root("/tmp/library/ROMs", library_config)
+        assert os.environ["GAMEBOX_LIBRARY_ROOT"] == "/tmp/library"
+        assert os.environ["GAMEBOX_LIBRARY_ID"] == "library-one"
+        store_legacy_rom_root(library_config, "/tmp/legacy")
+        assert "library_root" not in library_config
+        assert "library_id" not in library_config
+        export_rom_root("/tmp/roms", library_config)
+        assert "GAMEBOX_LIBRARY_ROOT" not in os.environ
+        assert "GAMEBOX_LIBRARY_ID" not in os.environ
         fresh = {}
         assert resolve_text_rom_root(fresh, None, False) == DEFAULT_ROM_ROOT
         assert fresh["rom_root"] == DEFAULT_ROM_ROOT
+
+        invalid_path = root / "invalid.json"
+        invalid_path.write_text("{")
+        os.environ["COUCHPOTATO_CONFIG"] = str(invalid_path)
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert main(["couchpotato-setup", "config"]) == 1
     print("couchpotato-setup self-test OK")
     return 0
 
@@ -525,7 +576,7 @@ def usage():
     print("       couchpotato-setup self-test")
 
 
-def main(argv):
+def run_command(argv):
     command = argv[1] if len(argv) > 1 else "run"
     args = argv[2:]
     if command == "screenshot":
@@ -585,15 +636,24 @@ def main(argv):
         countdown = int(config["countdown_seconds"])
     if no_gui:
         rom_root = resolve_text_rom_root(config, cli_rom_root, force_picker)
-        export_rom_root(rom_root)
+        export_rom_root(rom_root, config)
         return run_text(scripts, handoff, countdown)
     try:
         return run_gui(scripts, handoff, countdown, config, cli_rom_root, force_picker)
     except ImportError:
         print("couchpotato-setup: pygame unavailable, using text mode", file=sys.stderr)
         rom_root = resolve_text_rom_root(config, cli_rom_root, force_picker)
-        export_rom_root(rom_root)
+        export_rom_root(rom_root, config)
         return run_text(scripts, handoff, countdown)
+
+
+def main(argv):
+    try:
+        return run_command(argv)
+    except gamebox_library.LibraryUnavailable as exc:
+        log(str(exc))
+        print(f"couchpotato-setup: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
