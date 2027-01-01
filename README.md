@@ -67,6 +67,21 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   `couchpotato-setup self-test`.
   Without pygame (or on SSH), it falls back to a text mode so startup never bricks.
 - **Logs:** `~/.local/state/couchpotato-setup/startup.log`.
+- **Log-style UI:** startup output is an append-only, auto-scrolling log. Each script
+  gets a spinner line, progress messages appear below it, and a check or cross line
+  closes it out. Countdown numbers, ROM ingestion results, and config-saved messages
+  are log lines too, so the overview always shows the whole history. D-pad/arrow keys
+  scroll back through older lines.
+- **Theme:** `couchpotato_theme.py` provides a dark aurora background (slow blurred
+  color drift plus faint dust), rounded translucent panels, white text and borders,
+  drawn status icons, and Big Picture-style focus rings/key caps. The single accent
+  color is configurable with `"accent": "#7AA2F7"` in `config.json`; status colors are
+  used only for running/success/failure. `"animations": false` enables reduce-motion
+  (static background, no spinner rotation). UI scales with window height for 4K.
+- **Screenshots:** `couchpotato-setup screenshot [OUT_DIR]` renders the log, countdown,
+  failure, and picker screens to PNGs headlessly (SDL dummy driver).
+  `COUCHPOTATO_SCREENSHOT_SIZE=3840x2160` renders at 4K; `COUCHPOTATO_THEME` overrides
+  the theme module path for development.
 - Requires `python3-pygame` (installed via the `dnf` module). The GUI itself needs
   validation on a real Plasma session (fullscreen SDL under Wayland, gamepad mapping).
 ## Emulation
@@ -145,6 +160,7 @@ session of gamebox.
 - [x] Signed images (cosign)
 - [x] couchpotato-setup: modular startup runner with pygame UI
 - [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
+- [x] Dark aurora theme, terminal-log UI, configurable accent, 4K scaling, PNG screenshots
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
