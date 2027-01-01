@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -oue pipefail
+
+emit() { printf '{"event":"%s","message":"%s"}\n' "$1" "$2"; }
+
+manager="${GAMEBOX_CORE_MANAGER:-/usr/libexec/gamebox-core-manager.py}"
+
+emit goal "Core updates"
+if ! "$manager" check-update; then
+  emit progress "Core update check failed; continuing with existing cores"
+fi
+emit success "Cores ready"
