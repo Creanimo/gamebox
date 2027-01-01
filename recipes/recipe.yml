@@ -19,6 +19,7 @@ modules:
     install:
       packages:
         - gamescope
+        - dolphin-emu
 
   - type: akmods
     nvidia-driver: nvidia
@@ -31,6 +32,7 @@ modules:
           - com.valvesoftware.Steam
           - tv.kodi.Kodi
           - org.libretro.RetroArch
+          - net.pcsx2.PCSX2
           - io.github.antimicrox.antimicrox
 
   - type: signing # sets up policy & signing files for signed images

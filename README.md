@@ -32,6 +32,28 @@ underneath for maintenance.
   since the account has no password for an appliance-style autologin setup.
   Remove that drop-in and set a password if you prefer password-authenticated sudo.
 
+## Emulation
+
+- **GBA / N64:** RetroArch flatpak with the mGBA and Mupen64Plus-Next cores
+- **PS2:** PCSX2 flatpak (`net.pcsx2.PCSX2`)
+- **Wii / GameCube:** native `dolphin-emu` from the official Fedora repos, so real
+  Wiimotes work without flatpak sandbox limitations
+- ROMs live in `/var/home/gamebox/Emulation/ROMs/{gba,n64,ps2,wii}`, BIOS files in
+  `/var/home/gamebox/Emulation/BIOS` (PS2 needs your own dump)
+- At every login, before Steam starts, `gamebox-emulation-prep` grants RetroArch and
+  PCSX2 access to the ROM and USB (`/run/media`) paths and runs `gamebox-rom-scan.py`,
+  which regenerates Steam non-Steam shortcuts from the ROM folders. New ROMs appear in
+  Big Picture on the next login; shortcuts not tagged `gamebox` are preserved, and
+  playtime/custom icons of managed shortcuts survive rescans. A backup of the previous
+  `shortcuts.vdf` is kept as `shortcuts.vdf.gamebox-bak`.
+- First-time setup: start RetroArch once in desktop mode and download the mGBA and
+  Mupen64Plus-Next cores via its Online Updater. ROMs whose core is missing are
+  skipped with a warning on the console log.
+- Launch commands per system are configured in
+  `/usr/share/gamebox/rom-systems.json`; copy it to `/etc/gamebox/rom-systems.json`
+  to override. Automatic box art is not included yet.
+- Run `gamebox-rom-scan.py --self-test` to verify the generator end to end.
+
 ## Installation
 
 On an existing Fedora Atomic system:
@@ -46,7 +68,8 @@ systemctl reboot
 - [x] Scaffold: recipe, build workflow, core flatpaks
 - [x] Core couch config: `gamebox` user, SDDM autologin, boot-to-Big-Picture
 - [ ] USB automount polish, AntiMicroX profile, non-Steam shortcuts
-- [ ] RetroArch Big Picture shortcuts
+- [x] Emulation foundation: GBA/N64 (RetroArch), PS2 (PCSX2), Wii (native Dolphin), boot-time ROM scan
+- [ ] Box art automation, save/shader polish, Wiimote validation on hardware
 - [x] Signed images (cosign)
 - [ ] Automatic updates, rollback checks
 

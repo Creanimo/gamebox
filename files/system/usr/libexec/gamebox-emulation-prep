@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -oue pipefail
+
+for app in org.libretro.RetroArch net.pcsx2.PCSX2; do
+  flatpak override --user --filesystem=/var/home/gamebox/Emulation --filesystem=/run/media "$app" || true
+done
+
+/usr/libexec/gamebox-rom-scan.py || true
