@@ -28,9 +28,13 @@ underneath for maintenance.
   Plasma Wayland session, and `files/system/etc/xdg/autostart/gamebox-couch-mode.desktop`
   launches Steam Big Picture in gamescope. Quitting Big Picture returns to the
   Plasma desktop.
-- `gamebox` is in `wheel` with **passwordless sudo** (`files/system/etc/sudoers.d/gamebox`),
-  since the account has no password for an appliance-style autologin setup.
-  Remove that drop-in and set a password if you prefer password-authenticated sudo.
+- `gamebox` is in `wheel` with **passwordless sudo** (`files/system/etc/sudoers.d/gamebox`).
+  The account gets the default password `gamebox` on first boot if it still has none
+  (`gamebox-default-password.service`, so later `passwd` changes survive reboots) —
+  change it with `passwd`, especially if SSH is ever enabled. Autologin is unaffected.
+  A polkit rule (`files/system/etc/polkit-1/rules.d/49-gamebox.rules`) lets the active
+  local gamebox session administer without prompts, and KDE Wallet is disabled by
+  default (`files/system/etc/xdg/kwalletrc`) so no wallet dialog appears at first login.
 
 ## couchpotato-setup
 
