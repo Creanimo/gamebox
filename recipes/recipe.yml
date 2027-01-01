@@ -20,6 +20,9 @@ modules:
       packages:
         - gamescope
 
+  - type: akmods
+    nvidia-driver: nvidia
+
   - type: default-flatpaks
     configurations:
       - notify: true
