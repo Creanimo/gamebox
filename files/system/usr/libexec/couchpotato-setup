@@ -10,6 +10,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, os.environ.get("GAMEBOX_SHARED_DIR", str(Path(__file__).resolve().parent.parent / "share/gamebox")))
+import gamebox_json
+
 SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
 USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
 DEFAULT_HANDOFF = "/usr/bin/gamebox-couch-mode"
@@ -45,26 +48,23 @@ def load_config():
 
 def save_config(config):
     path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(config, indent=2) + "\n")
-    tmp.replace(path)
+    gamebox_json.atomic_write_bytes(path, (json.dumps(config, indent=2) + "\n").encode("utf-8"))
     log(f"saved config to {path}")
 
 
 def load_mapping():
-    candidates = []
-    if os.environ.get("GAMEBOX_ROM_CONFIG"):
-        candidates.append(Path(os.environ["GAMEBOX_ROM_CONFIG"]))
-    candidates.append(Path("/etc/gamebox/rom-systems.json"))
-    candidates.append(Path("/usr/share/gamebox/rom-systems.json"))
-    for candidate in candidates:
-        if candidate.exists():
-            try:
-                return json.loads(candidate.read_text())
-            except (OSError, json.JSONDecodeError):
-                return {}
-    return {}
+    fallback = Path(__file__).resolve().parent.parent / "share/gamebox/rom-systems.json"
+    candidates = gamebox_json.layered_candidates(
+        "GAMEBOX_ROM_CONFIG",
+        "/etc/gamebox/rom-systems.json",
+        "/usr/share/gamebox/rom-systems.json",
+        fallback,
+    )
+    try:
+        data = gamebox_json.load_first_json(candidates, default={})
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def mapping_summary(mapping):
@@ -175,6 +175,7 @@ def execute_scripts(scripts, start, emit):
             if event["event"] == "failure":
                 failed_message = event["message"]
             emit({"type": "event", "index": index, "goal": goal, "event": event})
+        proc.stdout.close()
         returncode = proc.wait()
         success = returncode == 0 and failed_message is None
         if not success and not failed_message:
@@ -209,7 +210,8 @@ def run_text(scripts, handoff, countdown):
 
 
 def load_theme(config, width, height):
-    path = os.environ.get("COUCHPOTATO_THEME", "/usr/share/couchpotato-setup/couchpotato_theme.py")
+    fallback = Path(__file__).resolve().parent.parent / "share/couchpotato-setup/couchpotato_theme.py"
+    path = os.environ.get("COUCHPOTATO_THEME", str(fallback))
     spec = importlib.util.spec_from_file_location("couchpotato_theme", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

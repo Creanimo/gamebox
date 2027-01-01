@@ -118,6 +118,18 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   to override. Automatic box art is not included yet.
 - Run `gamebox-rom-scan.py --self-test` to verify the generator end to end.
 
+## Development and tests
+
+- Run the regression suite with `python3 -m unittest discover -s tests -v`. It covers
+  script discovery/overlay, the JSON status protocol, failure and handoff behavior,
+  config storage, folder browsing, VDF round-trips and merging, the Steam appid
+  algorithm (checked against Steam ROM Manager's test vector), missing cores, and
+  theme drawing/scaling. `.github/workflows/tests.yml` runs it on every push and PR.
+- Shared JSON loading and atomic writes live in `files/system/usr/share/gamebox/gamebox_json.py`.
+  Scripts resolve shared files relative to their own location, so self-tests and the
+  screenshot command also work directly from a git checkout. `GAMEBOX_SHARED_DIR`,
+  `COUCHPOTATO_THEME`, and `GAMEBOX_ROM_CONFIG` remain available as overrides.
+
 ## Installation
 
 On an existing Fedora Atomic system:
@@ -138,6 +150,7 @@ systemctl reboot
 - [x] couchpotato-setup: modular startup runner with pygame UI
 - [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
 - [x] Dark aurora theme, terminal-log UI, configurable accent, 4K scaling, PNG screenshots
+- [x] Unit tests and CI workflow for startup, scanner, and theme behavior
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks

@@ -21,6 +21,8 @@ def mix(first, second, amount):
 class AuroraBackground:
     def __init__(self, theme):
         self.small_size = (480, 270)
+        self.small = pygame.Surface(self.small_size)
+        self.scaled = pygame.Surface((theme.width, theme.height))
         self.animations = theme.animations
         top = theme.colors["bg_top"]
         bottom = theme.colors["bg_bottom"]
@@ -70,7 +72,7 @@ class AuroraBackground:
     def render(self, target, moment):
         if not self.animations:
             moment = 0.0
-        small = pygame.Surface(self.small_size)
+        small = self.small
         small.blit(self.gradient, (0, 0))
         width, height = self.small_size
         for blob in self.blobs:
@@ -82,9 +84,10 @@ class AuroraBackground:
         for mote in self.dust:
             x = (mote["x"] + moment * mote["speed"]) % 1.0 * width
             y = (mote["y"] + 0.01 * math.sin(moment / 9 + mote["phase"])) * height
-            alpha = max(6, 18 + int(12 * math.sin(moment / 3 + mote["phase"])))
+            alpha = max(4, 12 + int(8 * math.sin(moment / 3 + mote["phase"])))
             pygame.draw.circle(small, (200, 210, 230, alpha), (int(x), int(y)), mote["size"])
-        target.blit(pygame.transform.smoothscale(small, target.get_size()), (0, 0))
+        scaled = pygame.transform.smoothscale(small, self.scaled.get_size(), self.scaled)
+        target.blit(scaled, (0, 0))
 
 
 class Theme:
