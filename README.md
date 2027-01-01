@@ -15,6 +15,9 @@ underneath for maintenance.
 - **File management:** Dolphin driven by an AntiMicroX gamepad profile, plus
   Kodi's built-in file manager; USB sticks automount via udisks2
 - **Apps (system flatpaks):** Steam, Kodi, RetroArch, AntiMicroX
+- **GPU:** proprietary NVIDIA drivers and kernel modules via the BlueBuild
+  `akmods` module (`nvidia-driver: nvidia`), matching the `main` kernel of the
+  kinoite-main base
 
 ## Users and maintenance
 
