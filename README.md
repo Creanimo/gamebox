@@ -67,6 +67,28 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   `couchpotato-setup self-test`.
   Without pygame (or on SSH), it falls back to a text mode so startup never bricks.
 - **Logs:** `~/.local/state/couchpotato-setup/startup.log`.
+- **Log-style UI:** startup output is an append-only, auto-scrolling log. Each script
+  gets a spinner line, progress messages appear below it, and a check or cross line
+  closes it out. Countdown numbers, ROM ingestion results, and config-saved messages
+  are log lines too, so the overview always shows the whole history. D-pad/arrow keys
+  scroll back through older lines.
+- **Theme:** `couchpotato_theme.py` provides a dark aurora background (slow blurred
+  color drift plus faint dust), rounded translucent panels, white text and borders,
+  drawn status icons, and Big Picture-style focus rings/key caps. The single accent
+  color is configurable with `"accent": "#7AA2F7"` in `config.json`; status colors are
+  used only for running/success/failure. `"animations": false` enables reduce-motion
+  (static background, no spinner rotation). UI scales with window height for 4K.
+- **Screenshots:** `couchpotato-setup screenshot [OUT_DIR]` renders the log, countdown,
+  failure, and picker screens to PNGs headlessly (SDL dummy driver).
+  `COUCHPOTATO_SCREENSHOT_SIZE=3840x2160` renders at 4K; `COUCHPOTATO_THEME` overrides
+  the theme module path for development.
+- **Bluefin/pip troubleshooting:** if pip tries to compile pygame and fails on
+  X11/SDL headers (no wheel for the host Python), do not build it on the host. Use a
+  Fedora distrobox (`distrobox create -n gamebox-ui -i
+  registry.fedoraproject.org/fedora-toolbox:latest`, then `distrobox enter gamebox-ui`
+  and `sudo dnf install python3-pygame git`), or try the drop-in `pygame-ce` package
+  with `python3 -m pip install --user --only-binary=:all: pygame-ce`. The screenshot
+  command is identical in both cases.
 - Requires `python3-pygame` (installed via the `dnf` module). The GUI itself needs
   validation on a real Plasma session (fullscreen SDL under Wayland, gamepad mapping).
 ## Emulation
@@ -96,6 +118,18 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   to override. Automatic box art is not included yet.
 - Run `gamebox-rom-scan.py --self-test` to verify the generator end to end.
 
+## Development and tests
+
+- Run the regression suite with `python3 -m unittest discover -s tests -v`. It covers
+  script discovery/overlay, the JSON status protocol, failure and handoff behavior,
+  config storage, folder browsing, VDF round-trips and merging, the Steam appid
+  algorithm (checked against Steam ROM Manager's test vector), missing cores, and
+  theme drawing/scaling. `.github/workflows/tests.yml` runs it on every push and PR.
+- Shared JSON loading and atomic writes live in `files/system/usr/share/gamebox/gamebox_json.py`.
+  Scripts resolve shared files relative to their own location, so self-tests and the
+  screenshot command also work directly from a git checkout. `GAMEBOX_SHARED_DIR`,
+  `COUCHPOTATO_THEME`, and `GAMEBOX_ROM_CONFIG` remain available as overrides.
+
 ## Installation
 
 On an existing Fedora Atomic system:
@@ -115,6 +149,8 @@ systemctl reboot
 - [x] Signed images (cosign)
 - [x] couchpotato-setup: modular startup runner with pygame UI
 - [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
+- [x] Dark aurora theme, terminal-log UI, configurable accent, 4K scaling, PNG screenshots
+- [x] Unit tests and CI workflow for startup, scanner, and theme behavior
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks

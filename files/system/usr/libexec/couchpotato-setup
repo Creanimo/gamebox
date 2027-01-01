@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import importlib.util
 import json
 import math
 import os
@@ -9,6 +10,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, os.environ.get("GAMEBOX_SHARED_DIR", str(Path(__file__).resolve().parent.parent / "share/gamebox")))
+import gamebox_json
+
 SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
 USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
 DEFAULT_HANDOFF = "/usr/bin/gamebox-couch-mode"
@@ -18,6 +22,16 @@ EVENTS = ("goal", "progress", "success", "failure")
 
 def config_path():
     return Path(os.environ.get("COUCHPOTATO_CONFIG", Path.home() / ".config/couchpotato-setup/config.json"))
+
+
+def log(message):
+    try:
+        log_dir = Path.home() / ".local/state/couchpotato-setup"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "startup.log").open("a") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
 
 
 def load_config():
@@ -34,26 +48,23 @@ def load_config():
 
 def save_config(config):
     path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(config, indent=2) + "\n")
-    tmp.replace(path)
+    gamebox_json.atomic_write_bytes(path, (json.dumps(config, indent=2) + "\n").encode("utf-8"))
     log(f"saved config to {path}")
 
 
 def load_mapping():
-    candidates = []
-    if os.environ.get("GAMEBOX_ROM_CONFIG"):
-        candidates.append(Path(os.environ["GAMEBOX_ROM_CONFIG"]))
-    candidates.append(Path("/etc/gamebox/rom-systems.json"))
-    candidates.append(Path("/usr/share/gamebox/rom-systems.json"))
-    for candidate in candidates:
-        if candidate.exists():
-            try:
-                return json.loads(candidate.read_text())
-            except (OSError, json.JSONDecodeError):
-                return {}
-    return {}
+    fallback = Path(__file__).resolve().parent.parent / "share/gamebox/rom-systems.json"
+    candidates = gamebox_json.layered_candidates(
+        "GAMEBOX_ROM_CONFIG",
+        "/etc/gamebox/rom-systems.json",
+        "/usr/share/gamebox/rom-systems.json",
+        fallback,
+    )
+    try:
+        data = gamebox_json.load_first_json(candidates, default={})
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def mapping_summary(mapping):
@@ -103,16 +114,6 @@ def resolve_text_rom_root(config, cli_value, force_picker):
     config["rom_root"] = chosen
     save_config(config)
     return chosen
-
-
-def log(message):
-    try:
-        log_dir = Path.home() / ".local/state/couchpotato-setup"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        with (log_dir / "startup.log").open("a") as handle:
-            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
-    except OSError:
-        pass
 
 
 def discover_scripts(scripts_dir=None):
@@ -174,6 +175,7 @@ def execute_scripts(scripts, start, emit):
             if event["event"] == "failure":
                 failed_message = event["message"]
             emit({"type": "event", "index": index, "goal": goal, "event": event})
+        proc.stdout.close()
         returncode = proc.wait()
         success = returncode == 0 and failed_message is None
         if not success and not failed_message:
@@ -207,6 +209,15 @@ def run_text(scripts, handoff, countdown):
     return 0
 
 
+def load_theme(config, width, height):
+    fallback = Path(__file__).resolve().parent.parent / "share/couchpotato-setup/couchpotato_theme.py"
+    path = os.environ.get("COUCHPOTATO_THEME", str(fallback))
+    spec = importlib.util.spec_from_file_location("couchpotato_theme", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Theme(config, width, height)
+
+
 def picker_action(pygame, event):
     if event.type == pygame.KEYDOWN:
         if event.key == pygame.K_UP:
@@ -230,8 +241,7 @@ def picker_action(pygame, event):
     return None
 
 
-def run_folder_picker(pygame, screen, font, small, start_dir, mapping_lines):
-    width, height = screen.get_size()
+def run_folder_picker(pygame, screen, theme, start_dir, mapping_lines):
     clock = pygame.time.Clock()
     current = Path(start_dir)
     entries = list_folder_entries(current)
@@ -254,23 +264,7 @@ def run_folder_picker(pygame, screen, font, small, start_dir, mapping_lines):
                 current = path
                 entries = list_folder_entries(current)
                 selected = 0
-        screen.fill((12, 12, 24))
-        screen.blit(font.render("Choose ROM folder", True, (240, 240, 240)), (40, 30))
-        screen.blit(small.render(str(current), True, (200, 200, 255)), (40, 80))
-        visible = max(1, (height - 380) // 38)
-        offset = max(0, min(selected - visible + 1, len(entries) - visible))
-        for row, (kind, label, _) in enumerate(entries[offset:offset + visible]):
-            index = offset + row
-            y = 130 + row * 38
-            if index == selected:
-                pygame.draw.rect(screen, (50, 50, 90), (30, y - 4, width - 60, 34))
-            screen.blit(small.render(label, True, (255, 255, 255) if index == selected else (190, 190, 190)), (40, y))
-        y = height - 220
-        for line in mapping_lines:
-            screen.blit(small.render(line, True, (160, 200, 160)), (40, y))
-            y += 32
-        hint = small.render("D-pad: navigate   A/Enter: open or use folder   B/Esc: cancel", True, (200, 200, 200))
-        screen.blit(hint, (40, height - 50))
+        theme.draw_picker(screen, current, entries, selected, mapping_lines, time.monotonic())
         pygame.display.flip()
         clock.tick(30)
 
@@ -285,15 +279,21 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
     screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
     pygame.display.set_caption("couchpotato-setup")
     width, height = screen.get_size()
-    font = pygame.font.Font(None, 40)
-    big = pygame.font.Font(None, 110)
-    small = pygame.font.Font(None, 30)
+    theme = load_theme(config, width, height)
     clock = pygame.time.Clock()
+    lines = []
+    script_lines = {}
     statuses = [{"state": "pending", "goal": script.name, "message": ""} for script in scripts]
     events = queue.Queue()
-    state = {"mode": "running", "failed_index": None, "message": "", "countdown_end": None}
-    symbols = {"pending": "[ ]", "running": "[~]", "success": "[x]", "failed": "[!]"}
-    colors = {"pending": (160, 160, 160), "running": (255, 210, 80), "success": (120, 220, 120), "failed": (255, 110, 110)}
+    state = {"mode": "running", "failed_index": None, "message": "", "countdown_end": None, "last_countdown": None}
+    scroll = 0
+
+    def add_line(icon, text, tone="normal"):
+        nonlocal scroll
+        lines.append({"icon": icon, "text": text, "tone": tone})
+        if scroll > 0:
+            scroll += 1
+        log(text)
 
     def finish(run_handoff):
         pygame.quit()
@@ -313,111 +313,157 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
             start_dir = Path(DEFAULT_ROM_ROOT).parent
         else:
             start_dir = Path.home()
-        chosen = run_folder_picker(pygame, screen, font, small, start_dir, mapping_summary(load_mapping()))
+        chosen = run_folder_picker(pygame, screen, theme, start_dir, mapping_summary(load_mapping()))
         if chosen is None:
             return finish(False)
         config["rom_root"] = chosen
         save_config(config)
         rom_root = chosen
+        add_line("success", f"ROM folder set: {rom_root}")
+        add_line("info", f"Config saved to {config_path()}", "muted")
+    else:
+        add_line("info", f"ROM folder: {rom_root}", "muted")
     export_rom_root(rom_root)
 
     def start_worker(start):
-        state.update(mode="running", failed_index=None, message="", countdown_end=None)
+        state.update(mode="running", failed_index=None, message="", countdown_end=None, last_countdown=None)
         for index in range(start, len(statuses)):
             statuses[index] = {"state": "pending", "goal": scripts[index].name, "message": ""}
         threading.Thread(target=execute_scripts, args=(scripts, start, events.put), daemon=True).start()
 
     def handle(event):
         if event["type"] == "start":
-            statuses[event["index"]].update(state="running", goal=event["name"], message="")
+            index = event["index"]
+            statuses[index].update(state="running", goal=event["name"], message="")
+            script_lines[index] = len(lines)
+            add_line("running", event["name"])
         elif event["type"] == "event":
-            status = statuses[event["index"]]
-            status["goal"] = event.get("goal", status["goal"])
-            status["message"] = event["event"]["message"]
+            index = event["index"]
+            detail = event["event"]
+            if detail["event"] == "goal" and index in script_lines:
+                if detail["message"]:
+                    lines[script_lines[index]]["text"] = detail["message"]
+                    statuses[index]["goal"] = detail["message"]
+            elif detail["event"] == "progress":
+                add_line("info", detail["message"], "muted")
+            elif detail["event"] in ("success", "failure"):
+                statuses[index]["message"] = detail["message"]
         elif event["type"] == "done":
             index = event["index"]
+            lines[script_lines[index]]["icon"] = "info"
+            lines[script_lines[index]]["tone"] = "muted"
             if event["success"]:
                 statuses[index]["state"] = "success"
-                if not statuses[index]["message"]:
-                    statuses[index]["message"] = "Done"
+                result = statuses[index]["message"] or f"{statuses[index]['goal']} done"
+                add_line("success", result)
             else:
                 statuses[index]["state"] = "failed"
-                statuses[index]["message"] = event["message"]
-                state.update(mode="failed", failed_index=index, message=event["message"])
+                result = event["message"] or statuses[index]["message"] or "Failed"
+                add_line("failure", result, "failure")
+                state.update(mode="failed", failed_index=index, message=result)
 
-    def input_actions(event):
-        confirm = back = False
-        if event.type == pygame.KEYDOWN:
-            confirm = event.key in (pygame.K_RETURN, pygame.K_SPACE)
-            back = event.key == pygame.K_ESCAPE
-        elif event.type == pygame.JOYBUTTONDOWN:
-            confirm = event.button == 0
-            back = event.button == 1
-        return confirm, back
-
-    def draw():
-        screen.fill((12, 12, 24))
-        screen.blit(font.render("couchpotato-setup", True, (240, 240, 240)), (40, 30))
-        y = 100
-        for status in statuses:
-            if y > height - 220:
-                break
-            line = f"{symbols[status['state']]} {status['goal']}"
-            if status["message"]:
-                line += f" - {status['message']}"
-            screen.blit(small.render(line[:130], True, colors[status["state"]]), (40, y))
-            y += 42
+    def footer_items():
         if state["mode"] == "failed":
-            screen.blit(font.render("Startup failed", True, (255, 110, 110)), (40, height - 190))
-            words = state["message"].split()
-            line = ""
-            messages = []
-            for word in words:
-                if len(line) + len(word) > 95:
-                    messages.append(line)
-                    line = ""
-                line += word + " "
-            messages.append(line)
-            for offset, message in enumerate(messages[:3]):
-                screen.blit(small.render(message, True, (240, 200, 200)), (40, height - 140 + offset * 34))
-            screen.blit(small.render("Gamepad A / Enter: retry    Gamepad B / Esc: desktop", True, (200, 200, 200)), (40, height - 50))
-        elif state["mode"] == "countdown":
-            remaining = max(1, math.ceil(state["countdown_end"] - time.monotonic()))
-            text = big.render(f"Starting Steam in {remaining}", True, (240, 240, 240))
-            screen.blit(text, text.get_rect(center=(width // 2, height // 2)))
-            hint = small.render("Gamepad A / Enter: start now    Gamepad B / Esc: desktop", True, (200, 200, 200))
-            screen.blit(hint, hint.get_rect(center=(width // 2, height - 60)))
-        else:
-            screen.blit(small.render("Startup in progress...", True, (200, 200, 200)), (40, height - 50))
-        pygame.display.flip()
+            return [("A", "retry", True), ("B", "desktop", False)]
+        if state["mode"] == "countdown":
+            return [("A", "start now", True), ("B", "desktop", False)]
+        return [("B", "desktop", False)]
 
     start_worker(0)
     while True:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return finish(False)
-            confirm, back = input_actions(event)
-            if state["mode"] == "failed":
-                if confirm:
+            action = picker_action(pygame, event)
+            if action == "up":
+                scroll += 1
+            elif action == "down":
+                scroll = max(0, scroll - 1)
+            elif action == "back":
+                return finish(False)
+            elif action == "confirm":
+                if state["mode"] == "failed":
+                    add_line("info", f"Retrying {scripts[state['failed_index']].name}...", "muted")
                     start_worker(state["failed_index"])
-                elif back:
-                    return finish(False)
-            elif state["mode"] == "countdown":
-                if confirm:
+                elif state["mode"] == "countdown":
+                    add_line("info", "Handing off to Steam...")
                     return finish(True)
-                elif back:
-                    return finish(False)
         while True:
             try:
                 handle(events.get_nowait())
             except queue.Empty:
                 break
-        if state["mode"] == "running" and statuses and all(s["state"] == "success" for s in statuses):
-            state.update(mode="countdown", countdown_end=time.monotonic() + countdown_seconds)
-        if state["mode"] == "countdown" and time.monotonic() >= state["countdown_end"]:
-            return finish(True)
-        draw()
+        if state["mode"] == "running" and statuses and all(item["state"] == "success" for item in statuses):
+            if countdown_seconds > 0:
+                state.update(mode="countdown", countdown_end=time.monotonic() + countdown_seconds, last_countdown=None)
+            else:
+                add_line("info", "Handing off to Steam...")
+                return finish(True)
+        if state["mode"] == "countdown":
+            remaining = max(1, math.ceil(state["countdown_end"] - time.monotonic()))
+            if remaining != state["last_countdown"]:
+                state["last_countdown"] = remaining
+                add_line("countdown", f"Starting Steam in {remaining}", "accent")
+            if time.monotonic() >= state["countdown_end"]:
+                add_line("info", "Handing off to Steam...")
+                return finish(True)
+        scroll = min(scroll, max(0, len(lines) - theme.max_log_lines()))
+        theme.draw_log(screen, lines, footer_items(), time.monotonic(), scroll)
+        pygame.display.flip()
         clock.tick(30)
+
+
+def render_screenshots(out_dir, config):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+
+    pygame.init()
+    size = os.environ.get("COUCHPOTATO_SCREENSHOT_SIZE", "1920x1080")
+    width, height = (int(value) for value in size.lower().split("x", 1))
+    screen = pygame.display.set_mode((width, height))
+    theme = load_theme(config, width, height)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    moment = 12.0
+    base_lines = [
+        {"icon": "info", "text": "ROM folder: /var/home/gamebox/Emulation/ROMs", "tone": "muted"},
+        {"icon": "success", "text": "System ready", "tone": "normal"},
+        {"icon": "info", "text": "Granting org.libretro.RetroArch access to ROMs and USB", "tone": "muted"},
+        {"icon": "info", "text": "Granting net.pcsx2.PCSX2 access to ROMs and USB", "tone": "muted"},
+        {"icon": "info", "text": "Installing RetroArch cores", "tone": "muted"},
+        {"icon": "running", "text": "Scanning ROMs in /var/home/gamebox/Emulation/ROMs", "tone": "normal"},
+        {"icon": "info", "text": "gamebox-rom-scan: wrote 14 ROM shortcuts", "tone": "muted"},
+        {"icon": "info", "text": "Config saved to /home/gamebox/.config/couchpotato-setup/config.json", "tone": "muted"},
+    ]
+    theme.draw_log(screen, base_lines, [("B", "desktop", False)], moment)
+    pygame.image.save(screen, str(out / "01-startup-log.png"))
+    countdown_lines = base_lines[:-1] + [
+        {"icon": "success", "text": "Emulation ready", "tone": "normal"},
+        {"icon": "countdown", "text": "Starting Steam in 3", "tone": "accent"},
+        {"icon": "countdown", "text": "Starting Steam in 2", "tone": "accent"},
+        {"icon": "countdown", "text": "Starting Steam in 1", "tone": "accent"},
+    ]
+    theme.draw_log(screen, countdown_lines, [("A", "start now", True), ("B", "desktop", False)], moment)
+    pygame.image.save(screen, str(out / "02-countdown.png"))
+    failure_lines = base_lines[:5] + [
+        {"icon": "failure", "text": "Baked cores missing at /usr/share/gamebox/retroarch/cores", "tone": "failure"},
+    ]
+    theme.draw_log(screen, failure_lines, [("A", "retry", True), ("B", "desktop", False)], moment)
+    pygame.image.save(screen, str(out / "03-failure.png"))
+    current = Path("/var/home/gamebox/Emulation")
+    entries = [
+        ("select", "[Use this folder]", current),
+        ("parent", "..", current.parent),
+        ("enter", "ROMs/", current / "ROMs"),
+        ("enter", "BIOS/", current / "BIOS"),
+        ("enter", "Artwork/", current / "Artwork"),
+    ]
+    theme.draw_picker(screen, current, entries, 2, mapping_summary(load_mapping()), moment)
+    pygame.image.save(screen, str(out / "04-picker.png"))
+    pygame.quit()
+    for path in sorted(out.glob("*.png")):
+        print(path)
+    return 0
 
 
 def self_test():
@@ -477,12 +523,16 @@ def usage():
     print("usage: couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD] [--no-countdown] [--rom-root PATH] [--pick-rom-folder]")
     print("       couchpotato-setup list [--scripts-dir DIR]")
     print("       couchpotato-setup config")
+    print("       couchpotato-setup screenshot [OUT_DIR]")
     print("       couchpotato-setup self-test")
 
 
 def main(argv):
     command = argv[1] if len(argv) > 1 else "run"
     args = argv[2:]
+    if command == "screenshot":
+        out_dir = args[0] if args and not args[0].startswith("-") else "couchpotato-screens"
+        return render_screenshots(out_dir, load_config())
     scripts_dir = None
     no_gui = False
     handoff = os.environ.get("COUCHPOTATO_HANDOFF", DEFAULT_HANDOFF)

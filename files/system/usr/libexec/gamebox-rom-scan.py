@@ -6,6 +6,9 @@ import sys
 import zlib
 from pathlib import Path
 
+sys.path.insert(0, os.environ.get("GAMEBOX_SHARED_DIR", str(Path(__file__).resolve().parent.parent / "share/gamebox")))
+import gamebox_json
+
 MANAGED_TAG = "gamebox"
 
 
@@ -65,10 +68,7 @@ def serialize_object(obj):
 
 def write_shortcuts(path, shortcuts):
     data = b"\x00shortcuts\x00" + serialize_object(shortcuts) + b"\x08\x08"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
+    gamebox_json.atomic_write_bytes(path, data)
 
 
 def shortcut_appid(exe_field, app_name):
@@ -77,15 +77,14 @@ def shortcut_appid(exe_field, app_name):
 
 
 def load_config():
-    candidates = []
-    if os.environ.get("GAMEBOX_ROM_CONFIG"):
-        candidates.append(Path(os.environ["GAMEBOX_ROM_CONFIG"]))
-    candidates.append(Path("/etc/gamebox/rom-systems.json"))
-    candidates.append(Path("/usr/share/gamebox/rom-systems.json"))
-    for candidate in candidates:
-        if candidate.exists():
-            return json.loads(candidate.read_text())
-    raise FileNotFoundError("rom-systems.json not found")
+    fallback = Path(__file__).resolve().parent.parent / "share/gamebox/rom-systems.json"
+    candidates = gamebox_json.layered_candidates(
+        "GAMEBOX_ROM_CONFIG",
+        "/etc/gamebox/rom-systems.json",
+        "/usr/share/gamebox/rom-systems.json",
+        fallback,
+    )
+    return gamebox_json.load_first_json(candidates, required=True)
 
 
 def steam_userdir(config):
