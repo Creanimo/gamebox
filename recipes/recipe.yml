@@ -25,6 +25,16 @@ modules:
   - type: akmods
     nvidia-driver: nvidia
 
+  - type: script
+    scripts:
+      - default-timezone.sh
+
+  - type: systemd
+    system:
+      masked:
+        - initial-setup.service
+        - systemd-firstboot.service
+
   - type: default-flatpaks
     configurations:
       - notify: true
