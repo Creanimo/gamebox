@@ -15,6 +15,11 @@ modules:
       - source: system
         destination: / # copies files/system/* into the image root
 
+  - type: dnf
+    install:
+      packages:
+        - gamescope
+
   - type: default-flatpaks
     configurations:
       - notify: true

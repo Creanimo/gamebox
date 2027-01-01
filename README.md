@@ -16,6 +16,19 @@ underneath for maintenance.
   Kodi's built-in file manager; USB sticks automount via udisks2
 - **Apps (system flatpaks):** Steam, Kodi, RetroArch, AntiMicroX
 
+## Users and maintenance
+
+- The `gamebox` user (uid/gid 1000) is declared in `files/system/usr/lib/sysusers.d/gamebox.conf`
+  and created on boot by systemd-sysusers; its home is `/var/home/gamebox`
+  (created via `files/system/usr/lib/tmpfiles.d/gamebox.conf`).
+- SDDM autologin (`files/system/etc/sddm.conf.d/10-gamebox-autologin.conf`) starts the
+  Plasma Wayland session, and `files/system/etc/xdg/autostart/gamebox-couch-mode.desktop`
+  launches Steam Big Picture in gamescope. Quitting Big Picture returns to the
+  Plasma desktop.
+- `gamebox` is in `wheel` with **passwordless sudo** (`files/system/etc/sudoers.d/gamebox`),
+  since the account has no password for an appliance-style autologin setup.
+  Remove that drop-in and set a password if you prefer password-authenticated sudo.
+
 ## Installation
 
 On an existing Fedora Atomic system:
@@ -28,7 +41,7 @@ systemctl reboot
 ## Roadmap
 
 - [x] Scaffold: recipe, build workflow, core flatpaks
-- [ ] Core couch config: `gamebox` user, SDDM autologin, boot-to-Big-Picture
+- [x] Core couch config: `gamebox` user, SDDM autologin, boot-to-Big-Picture
 - [ ] USB automount polish, AntiMicroX profile, non-Steam shortcuts
 - [ ] RetroArch Big Picture shortcuts
 - [x] Signed images (cosign)

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gamebox Couch Mode
+Comment=Start Steam Big Picture in gamescope
+Exec=/usr/bin/gamebox-couch-mode
+OnlyShowIn=KDE;
+X-GNOME-Autostart-enabled=true
