@@ -6,6 +6,8 @@ import sys
 import zlib
 from pathlib import Path
 
+import gamebox_library
+
 MANAGED_TAG = "gamebox"
 
 
@@ -63,8 +65,12 @@ def serialize_object(obj):
     return out
 
 
+def serialize_shortcuts(shortcuts):
+    return b"\x00shortcuts\x00" + serialize_object(shortcuts) + b"\x08\x08"
+
+
 def write_shortcuts(path, shortcuts):
-    data = b"\x00shortcuts\x00" + serialize_object(shortcuts) + b"\x08\x08"
+    data = serialize_shortcuts(shortcuts)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
@@ -141,6 +147,14 @@ def build_entry(system, rom):
 
 def main():
     config = load_config()
+    try:
+        library = gamebox_library.resolve_library(default_rom_root=config["rom_root"], provision_internal=False)
+        rom_systems = config["systems"] if library.requires_marker else ()
+        gamebox_library.validate_library(library, rom_systems)
+    except gamebox_library.LibraryUnavailable as exc:
+        print(f"gamebox-rom-scan: library unavailable: {exc}; shortcuts were not changed", file=sys.stderr)
+        return 1
+    rom_root = library.rom_root
     userdir = steam_userdir(config)
     if userdir is None:
         print("gamebox-rom-scan: Steam userdata not found yet; retrying on next login")
@@ -158,7 +172,6 @@ def main():
             previous_managed[entry.get("appid")] = entry
         else:
             preserved.append(entry)
-    rom_root = Path(os.environ.get("COUCHPOTATO_ROM_ROOT") or os.environ.get("GAMEBOX_ROM_ROOT") or config["rom_root"])
     generated = []
     warnings = set()
     for system_name, system in config["systems"].items():
@@ -182,18 +195,39 @@ def main():
             generated.append(entry)
     ordered = preserved + generated
     shortcuts = {str(index): entry for index, entry in enumerate(ordered)}
-    backup = shortcuts_path.with_name("shortcuts.vdf.gamebox-bak")
-    if shortcuts_path.exists() and not backup.exists():
-        backup.write_bytes(shortcuts_path.read_bytes())
+    new_data = serialize_shortcuts(shortcuts)
+    if shortcuts_path.exists():
+        existing_data = shortcuts_path.read_bytes()
+        if existing_data == new_data:
+            print(f"gamebox-rom-scan: {len(generated)} ROM shortcuts unchanged; skipping write")
+            return 0
+        backup = shortcuts_path.with_name("shortcuts.vdf.gamebox-bak")
+        if not backup.exists():
+            backup.write_bytes(existing_data)
     write_shortcuts(shortcuts_path, shortcuts)
     print(f"gamebox-rom-scan: wrote {len(generated)} ROM shortcuts to {shortcuts_path}")
     return 0
 
 
 def self_test():
+    import shutil
     import tempfile
+    from unittest.mock import patch
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        for key in (
+            "COUCHPOTATO_CONFIG",
+            "COUCHPOTATO_ROM_ROOT",
+            "GAMEBOX_ROM_ROOT",
+            "GAMEBOX_LIBRARY_ROOT",
+            "GAMEBOX_LIBRARY_ID",
+            "GAMEBOX_LIBRARY_DEVICE_UUID",
+        ):
+            os.environ.pop(key, None)
+        if not os.environ.get("GAMEBOX_ROM_CONFIG"):
+            bundled_config = Path(__file__).resolve().parent.parent / "share/gamebox/rom-systems.json"
+            if bundled_config.exists():
+                os.environ["GAMEBOX_ROM_CONFIG"] = str(bundled_config)
         os.environ["HOME"] = str(root / "home")
         rom_root = root / "ROMs"
         for system, name in [("gba", "Test Game.gba"), ("n64", "Test 64.z64"), ("ps2", "Test PS2.iso"), ("wii", "Test Wii.rvz")]:
@@ -229,6 +263,60 @@ def self_test():
         assert "Manual Shortcut" in names, "unmanaged shortcut was not preserved"
         assert len(again) == 5, f"expected 5 shortcuts after rescan, got {len(again)}"
         assert len([n for n in names if n.startswith("Test")]) == 4, "managed shortcuts duplicated"
+
+        before_bytes = shortcuts_path.read_bytes()
+        before_mtime = shortcuts_path.stat().st_mtime_ns
+        assert main() == 0, "rescan with no changes should succeed"
+        assert shortcuts_path.read_bytes() == before_bytes, "unchanged rescan altered bytes"
+        assert shortcuts_path.stat().st_mtime_ns == before_mtime, "unchanged rescan rewrote the file"
+
+        protected = shortcuts_path.read_bytes()
+        os.environ["COUCHPOTATO_ROM_ROOT"] = str(root / "missing" / "ROMs")
+        assert main() == 1, "missing legacy ROM directory should refuse the scan"
+        assert shortcuts_path.read_bytes() == protected, "missing legacy ROM directory changed shortcuts"
+
+        library_root = root / "library"
+        library_roms = library_root / "ROMs"
+        shutil.copytree(rom_root, library_roms)
+        marker_path = library_root / ".gamebox-library"
+        marker_path.write_text(json.dumps({"format_version": 1, "library_id": "library-one"}))
+        settings_path = root / "settings.json"
+        settings_path.write_text(json.dumps({
+            "config_version": 1,
+            "library_root": str(library_root),
+            "library_id": "library-one",
+        }))
+        os.environ["COUCHPOTATO_CONFIG"] = str(settings_path)
+        os.environ.pop("COUCHPOTATO_ROM_ROOT", None)
+        assert main() == 0, "valid version 1 library should scan"
+        scanned = read_shortcuts(shortcuts_path)
+        assert len(scanned) == 5, "valid library scan changed the shortcut count"
+        managed = [entry for entry in scanned.values() if entry["AppName"].startswith("Test")]
+        assert all(str(library_roms) in entry["LaunchOptions"] for entry in managed), "ROM path was not derived from library_root"
+
+        protected = shortcuts_path.read_bytes()
+        shutil.rmtree(library_roms / "ps2")
+        assert main() == 1, "incomplete library layout should refuse the scan"
+        assert shortcuts_path.read_bytes() == protected, "incomplete library layout changed shortcuts"
+        shutil.copytree(rom_root / "ps2", library_roms / "ps2")
+        settings = json.loads(settings_path.read_text())
+        settings["library_device_uuid"] = "expected-uuid"
+        settings_path.write_text(json.dumps(settings))
+        with patch("gamebox_library.filesystem_uuid", return_value="actual-uuid"):
+            assert main() == 1, "wrong filesystem UUID should refuse the scan"
+            assert shortcuts_path.read_bytes() == protected, "wrong filesystem UUID changed shortcuts"
+        with patch("gamebox_library.os.access", return_value=False):
+            assert main() == 1, "unusable permissions should refuse the scan"
+            assert shortcuts_path.read_bytes() == protected, "unusable permissions changed shortcuts"
+        marker_path.unlink()
+        assert main() == 1, "missing library marker should refuse the scan"
+        assert shortcuts_path.read_bytes() == protected, "missing library marker changed shortcuts"
+        marker_path.write_text(json.dumps({"format_version": 1, "library_id": "different-library"}))
+        assert main() == 1, "mismatched library ID should refuse the scan"
+        assert shortcuts_path.read_bytes() == protected, "mismatched library ID changed shortcuts"
+        settings_path.write_text("{")
+        assert main() == 1, "invalid settings should refuse the scan"
+        assert shortcuts_path.read_bytes() == protected, "invalid settings changed shortcuts"
     print("gamebox-rom-scan self-test OK")
 
 

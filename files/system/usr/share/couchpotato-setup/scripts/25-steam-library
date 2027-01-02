@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -oue pipefail
+
+emit() { printf '{"event":"%s","message":"%s"}\n' "$1" "$2"; }
+
+library_root="${GAMEBOX_LIBRARY_ROOT:-}"
+if [ -z "$library_root" ]; then
+  emit goal "Steam library"
+  emit success "No versioned library configured; skipping Steam library setup"
+  exit 0
+fi
+
+emit goal "Steam library setup"
+steam_dir="$library_root/Steam"
+if [ ! -d "$steam_dir" ]; then
+  emit failure "Steam library folder missing: $steam_dir"
+  exit 1
+fi
+
+emit progress "Granting Steam access to $steam_dir"
+if ! flatpak override --user --filesystem="$steam_dir" com.valvesoftware.Steam; then
+  emit failure "Could not configure Steam flatpak access"
+  exit 1
+fi
+
+emit progress "In Steam: Settings > Storage > add $steam_dir as a library folder"
+emit success "Steam library ready (guided setup in Steam settings)"

@@ -21,6 +21,7 @@ modules:
         - gamescope
         - python3-pygame
         - dolphin-emu
+        - partitionmanager
 
   - type: akmods
     nvidia-driver: nvidia

@@ -56,16 +56,50 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   On failure: A retries the failed script, B aborts to the Plasma desktop. During the
   countdown: A starts Steam immediately, B aborts. Keyboard works for debugging.
 - **Decisions:** stored per user in `~/.config/couchpotato-setup/config.json`
-  (`rom_root`, `countdown_seconds`). `couchpotato-setup config` prints the file path
-  and current contents.
-- **First-run ROM folder picker:** if `rom_root` is unset, a fullscreen folder browser
-  asks where to discover ROMs. D-pad/arrow keys navigate, A/Enter enters a sub-folder
-  or confirms "[Use this folder]", B/Esc cancels to the desktop. The folder-to-emulator
-  mapping from `rom-systems.json` is displayed read-only above the controls.
-  `--rom-root PATH` sets the folder directly, `--pick-rom-folder` reopens the picker.
+  (`rom_root` for legacy setups, `library_root` for versioned Gamebox Libraries, and
+  `countdown_seconds`). `couchpotato-setup config` prints the file path and current
+  contents.
+- **External disk setup:** on first setup, the user is asked whether they want to
+  use an external disk. If yes, KDE Partition Manager (or GNOME Disks) is launched
+  for formatting and mounting — couchpotato-setup never formats, partitions, or
+  mounts disks itself. On return, mounted filesystems under `/mnt`, `/media`,
+  `/run/media`, and `/var/mnt` are shown as adoption candidates. Picking one
+  creates the library layout and marker on that path — either at the mount root
+  or in a chosen sub-folder. Declining provisions
+  `/var/home/gamebox/GameboxLibrary` (internal) automatically. Set
+  `GAMEBOX_NO_DISK_CHOOSER=1` to skip the external disk prompt.
+- **First-run ROM folder picker:** `--pick-rom-folder` opens a fullscreen folder
+  browser for explicit legacy ROM folder selection. D-pad/arrow keys navigate,
+  A/Enter enters a sub-folder or confirms "[Use this folder]", B/Esc cancels to the
+  desktop. The folder-to-emulator mapping from `rom-systems.json` is displayed
+  read-only above the controls. `--rom-root PATH` sets the folder directly.
   The choice is exported to startup scripts as `COUCHPOTATO_ROM_ROOT` (and
-  `GAMEBOX_ROM_ROOT` for the scanner).
+  `GAMEBOX_ROM_ROOT` for the scanner). A configured `library_root` instead derives
+  `<library_root>/ROMs` and exports the library identity for validation.
+- **Library availability UI:** when the configured library is unavailable, a dialog
+  offers Retry, Start Steam Anyway (skips library-dependent scripts for the session
+  only), and Return to Desktop. The saved location is never changed. Text mode
+  offers the same choices via an `r/s/d` prompt. If the saved configuration file
+  itself is unreadable or invalid, a Configuration Error dialog offers only Return
+  to Desktop and Steam is never started; the previous config is kept as
+  `config.json.bak` and saves are validated before being written atomically.
+- **Gamebox Library:** the versioned configuration, marker format, availability
+  rules, and phased rollout are documented in [docs/gamebox-library.md](docs/gamebox-library.md).
+- **Library app integration:** with a versioned library configured, startup scripts
+  grant Steam flatpak access to `<library_root>/Steam` (add it as a library folder
+  via Steam's guided Settings > Storage) and Kodi flatpak access to `<library_root>`,
+  and idempotently add `Gamebox Movies`/`Gamebox TV`/`Gamebox Music` sources to Kodi.
+  These scripts are library-dependent: they are skipped when the library is
+  unavailable and never run against an invalid library.
+- **Storage management:** `couchpotato-setup storage` shows the library location,
+  device, availability, and free space, and moves the library between internal
+  storage and an external disk via a checked copy (free-space check, per-file size
+  checks, full verification pass). The saved location only changes after a verified
+  copy and explicit confirmation; original files are kept until then, and failed
+  migrations leave config and files untouched. Steam games are moved with Steam's
+  own Storage manager, not by the migrator.
 - **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
+  `couchpotato-setup storage [--no-gui]`,
   `couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD]
   [--no-countdown] [--rom-root PATH] [--pick-rom-folder]`,
   `couchpotato-setup self-test`.
@@ -94,7 +128,8 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
 - **PS2:** PCSX2 flatpak (`net.pcsx2.PCSX2`)
 - **Wii / GameCube:** native `dolphin-emu` from the official Fedora repos, so real
   Wiimotes work without flatpak sandbox limitations
-- ROMs live in `/var/home/gamebox/Emulation/ROMs/{gba,n64,ps2,wii}`, BIOS files in
+- ROMs live in `<library_root>/ROMs/{gba,n64,ps2,wii}` (default:
+  `/var/home/gamebox/GameboxLibrary/ROMs`), BIOS files in
   `/var/home/gamebox/Emulation/BIOS` (PS2 needs your own dump)
 - At every login, the `20-emulation` startup script (run by couchpotato-setup with
   visible progress) grants RetroArch and PCSX2 access to the selected ROM folder and
@@ -103,6 +138,10 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   login; shortcuts not tagged `gamebox` are preserved, and playtime/custom icons of
   managed shortcuts survive rescans. A backup of the previous `shortcuts.vdf` is kept
   as `shortcuts.vdf.gamebox-bak`.
+- The scanner accepts legacy `rom_root` settings and versioned `library_root` settings.
+  Missing paths, invalid settings, mismatched library markers, wrong filesystem UUIDs,
+  and unusable permissions stop the scan before shortcuts are read or written. New
+  library mode requires a `.gamebox-library` marker with a matching library ID.
 - Cores are **pinned and vendored** in the repo at
   `files/system/usr/share/gamebox/retroarch/cores` (mGBA and Mupen64Plus-Next) and shipped
   into the image at `/usr/share/gamebox/retroarch/cores` via the files module, so image
@@ -165,11 +204,28 @@ session of gamebox.
 - [x] couchpotato-setup: modular startup runner with pygame UI
 - [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
 - [x] Dark aurora theme, terminal-log UI, configurable accent, 4K scaling, PNG screenshots
+- [x] Gamebox Library phase 1: versioned configuration and fail-closed ROM scanning
+- [x] Gamebox Library phase 2: internal fallback and startup availability UI
+- [x] Gamebox Library phase 3: external disk adoption via KDE Partition Manager handoff
+- [x] Gamebox Library phase 4: Steam library access, idempotent Kodi media sources
+- [x] Gamebox Library phase 5: `couchpotato-setup storage` with checked, verified library migrations
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
 
 ## Verification
+
+Run the Python self-tests from the repository root:
+
+```bash
+python3 -B files/system/usr/libexec/gamebox_library.py --self-test
+python3 -B files/system/usr/libexec/gamebox_storage.py --self-test
+python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
+python3 -B files/system/usr/libexec/gamebox-kodi-sources.py --self-test
+python3 -B files/system/usr/libexec/gamebox_migrate.py --self-test
+python3 -B files/system/usr/libexec/couchpotato-setup self-test
+python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
+```
 
 Images are built by the BlueBuild GitHub Action on every push, PR and daily at
 06:00 UTC.
