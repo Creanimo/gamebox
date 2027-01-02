@@ -166,25 +166,38 @@ Implementation notes:
 
 ### Phase 3 — HDD discovery, provisioning, and first-boot onboarding
 
-Status: **not started**
+Status: **complete** (self-tests with mocked hardware; real-hardware validation still required)
 
 Tasks:
 
-- [ ] Add privileged storage helpers for discovery, formatting, persistent mounting, ownership, and folder creation.
-- [ ] Exclude system, installer, and removable disks from automatic recommendations.
-- [ ] Handle multiple disks and existing filesystems without silent selection or erasure.
-- [ ] Require separate confirmation before erasing any disk.
-- [ ] Mount external libraries by filesystem UUID with non-blocking boot behavior.
-- [ ] Generate and store the library ID and marker.
-- [ ] Replace the first-run ROM-folder question with a Gamebox Library location choice.
-- [ ] Test fresh install, reboot persistence, cancellation, existing data, and multiple-disk cases.
+- [x] Add privileged storage helpers for discovery, formatting, persistent mounting, ownership, and folder creation.
+- [x] Exclude system, installer, and removable disks from automatic recommendations.
+- [x] Handle multiple disks and existing filesystems without silent selection or erasure.
+- [x] Require separate confirmation before erasing any disk.
+- [x] Mount external libraries by filesystem UUID with non-blocking boot behavior.
+- [x] Generate and store the library ID and marker.
+- [x] Replace the first-run ROM-folder question with a Gamebox Library location choice.
+- [x] Test fresh install, reboot persistence, cancellation, existing data, and multiple-disk cases (via mocked command runner; real-hardware testing still needed).
 
 Exit criteria:
 
-- A user can set up one eligible HDD from the couch UI without using a shell.
-- No destructive action occurs without explicit confirmation.
-- The configured library survives reboot and validates after mounting.
-- Declining setup leaves the Phase 2 internal fallback fully functional.
+- A user can set up one eligible HDD from the couch UI without using a shell. *(UI implemented; real-hardware validation pending.)*
+- No destructive action occurs without explicit confirmation. *(Enforced by `StorageConfirmationRequired` and typed `ERASE` confirmation.)*
+- The configured library survives reboot and validates after mounting. *(fstab entry with `nofail` + UUID mount; real reboot testing pending.)*
+- Declining setup leaves the Phase 2 internal fallback fully functional. *(Verified by self-tests.)*
+
+Implementation notes:
+
+- New module `files/system/usr/libexec/gamebox_storage.py` owns block device discovery (`lsblk --json`), eligibility filtering, partition inspection, formatting, mounting, fstab management, and ownership. All subprocess calls go through an injectable `runner` for testing; production uses `sudo --non-interactive` for privileged operations (the gamebox user has passwordless sudo per `sudoers.d/gamebox`).
+- Eligibility rules: excludes system disks (any partition mounted at `/`, `/boot`, `/var`, `/etc`, `/usr`, `/home`, `/var/home`, `/opt`, `/srv`, `/root`), removable disks, installer media (ISO9660 or label heuristics), read-only disks, and disks smaller than 8 GiB.
+- `Disk` and `Partition` dataclasses carry device path, size, model, transport, filesystem, UUID, and mountpoint. `Disk.display_name` combines model + human-readable size + path for UI display.
+- Formatting requires `confirmed=True` — `format_disk()` raises `StorageConfirmationRequired` otherwise. The GUI shows a dedicated confirmation dialog with a warning; text mode requires typing `ERASE`.
+- External libraries mount at `/var/mnt/gamebox/<uuid>`. fstab entries use `defaults,nofail,x-systemd.device-timeout=10s` for non-blocking boot. `ensure_fstab_entry()` is idempotent (skips if UUID already present).
+- `provision_hdd_library()` in `couchpotato-setup` orchestrates: mount → `gamebox_library.provision_library()` (creates layout + marker) → `chown gamebox:gamebox` → fstab entry → save config with `library_root`, `library_id`, `library_device_uuid`.
+- `should_offer_library_choice()` returns True only when no library/legacy config exists AND eligible disks are found. `GAMEBOX_NO_DISK_CHOOSER=1` env var disables the chooser (used in self-tests).
+- GUI: `run_choice_dialog()` is a generic navigable option list (skips disabled entries). `run_library_location_chooser()` offers Internal + each eligible HDD + "Decide later". `run_format_confirmation()` shows a red warning dialog with Cancel / ERASE options. Theme gains `draw_choice()` with title, subtitle, warning banner, scrollable options, and focus rings.
+- Text mode: `text_library_location_prompt()` offers numbered choices; `text_format_confirmation()` requires typing `ERASE`. Non-interactive mode defaults to internal storage.
+- Verification passed: all five Python self-tests (including new `gamebox_storage.py`), compilation, `bash -n`, `git diff --check`. **Real-hardware or VM testing is still required** for actual disk formatting, mounting, fstab persistence, and reboot validation.
 
 ### Phase 4 — Steam, emulation, and Kodi integration
 
@@ -230,6 +243,7 @@ Run the relevant self-tests after every phase:
 
 ```bash
 python3 -B files/system/usr/libexec/gamebox_library.py --self-test
+python3 -B files/system/usr/libexec/gamebox_storage.py --self-test
 python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
 python3 -B files/system/usr/libexec/couchpotato-setup self-test
 python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
@@ -239,9 +253,10 @@ Also run `bash -n` on changed shell scripts and compile changed Python files. GU
 
 ## Current handoff
 
-- Last completed phase: 2 — internal fallback and startup availability UI.
-- Current phase: 3 — HDD discovery, provisioning, and first-boot onboarding.
-- Next action: add privileged storage helpers for discovery, formatting, persistent mounting, ownership, and folder creation. Replace the first-run ROM-folder question with a Gamebox Library location choice that offers internal or HDD.
+- Last completed phase: 3 — HDD discovery, provisioning, and first-boot onboarding (self-tests only; real-hardware validation pending).
+- Current phase: 4 — Steam, emulation, and Kodi integration.
+- Next action: derive emulator and Flatpak filesystem permissions from `library_root`, prepare Steam library storage, and add idempotent Kodi sources for media folders.
 - Preserve the Phase 1 scanner guard as an independent safety boundary; the Phase 2 UI must never be the only protection against an unavailable-library rescan. The scanner runs with `provision_internal=False` and fails closed.
-- Legacy migration: `detect_legacy_rom_content()` identifies existing ROM files under `/var/home/gamebox/Emulation/ROMs`. A checked copy/migrate workflow is planned for Phase 5; Phase 3 should offer adopting existing content when provisioning an HDD.
+- **Real-hardware testing needed for Phase 3:** actual disk formatting, mounting by UUID, fstab persistence across reboots, and the full couch-UI provisioning flow on a machine with a spare HDD.
+- Legacy migration: `detect_legacy_rom_content()` identifies existing ROM files under `/var/home/gamebox/Emulation/ROMs`. A checked copy/migrate workflow is planned for Phase 5.
 - Steam registration decision: deferred to Phase 4; guided Steam Storage setup is the current recommendation.

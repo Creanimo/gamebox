@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import gamebox_library
+import gamebox_storage
 
 SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
 USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
@@ -125,6 +126,28 @@ def resolve_text_rom_root(config, cli_value, force_picker):
     if current and not force_picker:
         return current
     if not force_picker and not config.get("rom_root") and not gamebox_library.library_from_settings(config):
+        if should_offer_library_choice(config):
+            choices = discover_library_choices()
+            choice_id = text_library_location_prompt(choices)
+            if choice_id != "internal":
+                chosen_disk = next((c["disk"] for c in choices if c["id"] == choice_id), None)
+                if chosen_disk is not None:
+                    needs_format = not chosen_disk.partitions or not any(
+                        p.filesystem for p in chosen_disk.partitions
+                    )
+                    confirmed = False
+                    if needs_format:
+                        confirmed = text_format_confirmation(chosen_disk)
+                        if not confirmed:
+                            print("Format cancelled; using internal storage.", flush=True)
+                            choice_id = "internal"
+                    if choice_id != "internal":
+                        try:
+                            library = provision_hdd_library(chosen_disk, config, confirmed_format=confirmed)
+                            log(f"provisioned HDD library at {library.root}")
+                            return str(library.rom_root)
+                        except gamebox_storage.StorageError as exc:
+                            print(f"Could not provision HDD: {exc}; using internal storage.", file=sys.stderr)
         internal = gamebox_library.ensure_internal_library()
         config.update(gamebox_library.internal_library_settings(internal.root, internal.library_id))
         save_config(config)
@@ -236,6 +259,119 @@ def ensure_library_config(config):
     config.update(gamebox_library.internal_library_settings(internal.root, internal.library_id))
     save_config(config)
     return config, True
+
+
+def should_offer_library_choice(config, storage_runner=None):
+    if gamebox_library.library_from_settings(config):
+        return False
+    if config.get("rom_root"):
+        return False
+    if os.environ.get("GAMEBOX_NO_DISK_CHOOSER"):
+        return False
+    try:
+        disks = gamebox_storage.list_disks(runner=storage_runner)
+        eligible = gamebox_storage.find_eligible_disks(disks)
+        return len(eligible) > 0
+    except gamebox_storage.StorageError:
+        return False
+
+
+def discover_library_choices(storage_runner=None):
+    choices = [{
+        "id": "internal",
+        "label": "Internal Storage",
+        "detail": gamebox_library.INTERNAL_LIBRARY_ROOT,
+        "disk": None,
+    }]
+    try:
+        disks = gamebox_storage.list_disks(runner=storage_runner)
+    except gamebox_storage.StorageError as exc:
+        log(f"disk discovery failed: {exc}")
+        return choices
+    eligible = gamebox_storage.find_eligible_disks(disks)
+    for disk in eligible:
+        detail_parts = []
+        if disk.partitions:
+            for partition in disk.partitions:
+                if partition.filesystem:
+                    detail_parts.append(f"{partition.path}: {partition.filesystem}")
+                else:
+                    detail_parts.append(f"{partition.path}: unformatted")
+        else:
+            detail_parts.append("unpartitioned — will be formatted")
+        choices.append({
+            "id": disk.path,
+            "label": disk.display_name,
+            "detail": "; ".join(detail_parts),
+            "disk": disk,
+        })
+    return choices
+
+
+def provision_hdd_library(disk, config, storage_runner=None, confirmed_format=False):
+    runner = storage_runner or gamebox_storage.sudo_runner
+    partition = disk.partitions[0] if disk.partitions else gamebox_storage.Partition(
+        path=disk.path, name=disk.name, size_bytes=disk.size_bytes,
+    )
+    if not partition.filesystem and not confirmed_format:
+        raise gamebox_storage.StorageConfirmationRequired(
+            f"{disk.path} has no filesystem. Formatting will erase all data on this disk."
+        )
+    uuid, mountpoint = gamebox_storage.provision_external_library(
+        partition, runner=runner, confirmed_format=confirmed_format,
+    )
+    library = gamebox_library.provision_library(mountpoint)
+    gamebox_storage.set_ownership(mountpoint, runner=runner)
+    gamebox_storage.ensure_fstab_entry(uuid, str(mountpoint), runner=runner)
+    config.clear()
+    config.update({
+        "config_version": gamebox_library.CONFIG_VERSION,
+        "library_root": str(mountpoint),
+        "library_id": library.library_id,
+        "library_device_uuid": uuid,
+    })
+    save_config(config)
+    return library
+
+
+def text_library_location_prompt(choices):
+    print("\nChoose Gamebox Library location:", flush=True)
+    for index, choice in enumerate(choices):
+        print(f"  [{index + 1}] {choice['label']}", flush=True)
+        if choice.get("detail"):
+            print(f"      {choice['detail']}", flush=True)
+    print("  [d] Decide later (use internal storage)", flush=True)
+    if not sys.stdin.isatty():
+        log("no TTY for library choice; using internal storage")
+        return "internal"
+    while True:
+        try:
+            answer = input("Choice [1-%d/d]: " % len(choices)).strip().lower()
+        except EOFError:
+            return "internal"
+        if answer in ("d", "later", "internal"):
+            return "internal"
+        if answer.isdigit():
+            index = int(answer) - 1
+            if 0 <= index < len(choices):
+                return choices[index]["id"]
+        print(f"Please enter 1-{len(choices)} or d.", flush=True)
+
+
+def text_format_confirmation(disk):
+    print(f"\nWARNING: {disk.path} ({disk.display_name}) will be FORMATTED.", flush=True)
+    print("All data on this disk will be ERASED. This cannot be undone.", flush=True)
+    if not sys.stdin.isatty():
+        log("no TTY for format confirmation; aborting")
+        return False
+    while True:
+        try:
+            answer = input("Type ERASE to confirm, or anything else to cancel: ").strip()
+        except EOFError:
+            return False
+        if answer == "ERASE":
+            return True
+        return False
 
 
 def text_availability_prompt(message):
@@ -366,6 +502,77 @@ def run_folder_picker(pygame, screen, theme, start_dir, mapping_lines):
         clock.tick(30)
 
 
+def run_choice_dialog(pygame, screen, theme, title, subtitle, options, warning=None,
+                      footer=None, title_color=None):
+    clock = pygame.time.Clock()
+    selected = 0
+    selectable = [i for i, o in enumerate(options)
+                  if not (isinstance(o, dict) and o.get("disabled"))]
+    if selectable:
+        selected = selectable[0]
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None
+            action = picker_action(pygame, event)
+            if action == "up":
+                for _ in range(len(options)):
+                    selected = (selected - 1) % len(options)
+                    if selected in selectable:
+                        break
+            elif action == "down":
+                for _ in range(len(options)):
+                    selected = (selected + 1) % len(options)
+                    if selected in selectable:
+                        break
+            elif action == "back":
+                return None
+            elif action == "confirm":
+                if selected in selectable:
+                    return selected
+        theme.draw_choice(screen, title, subtitle, options, selected, time.monotonic(),
+                          warning=warning, footer=footer, title_color=title_color)
+        pygame.display.flip()
+        clock.tick(30)
+
+
+def run_library_location_chooser(pygame, screen, theme, choices):
+    options = []
+    for choice in choices:
+        options.append({
+            "label": choice["label"],
+            "detail": choice.get("detail", ""),
+        })
+    options.append({"label": "Decide later", "detail": "Use internal storage for now"})
+    selected = run_choice_dialog(
+        pygame, screen, theme,
+        title="Choose Library Location",
+        subtitle="ROMs, Steam games, and media will be stored here.",
+        options=options,
+        footer=[("A", "select", True), ("B", "use internal", False)],
+    )
+    if selected is None or selected >= len(choices):
+        return "internal"
+    return choices[selected]["id"]
+
+
+def run_format_confirmation(pygame, screen, theme, disk):
+    options = [
+        {"label": "Cancel", "detail": "Go back without erasing anything"},
+        {"label": "ERASE and format", "detail": f"All data on {disk.path} will be destroyed"},
+    ]
+    selected = run_choice_dialog(
+        pygame, screen, theme,
+        title="Confirm Format",
+        subtitle=f"{disk.display_name} has no filesystem.",
+        options=options,
+        warning="WARNING: This will ERASE ALL DATA on this disk. This cannot be undone.",
+        footer=[("A", "select", True), ("B", "cancel", False)],
+        title_color=theme.colors["failure"],
+    )
+    return selected == 1
+
+
 def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_picker):
     import pygame
 
@@ -414,7 +621,38 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
     if cli_rom_root:
         store_legacy_rom_root(config, cli_rom_root)
         save_config(config)
-    if not rom_root and not force_picker:
+    if not rom_root and not force_picker and should_offer_library_choice(config):
+        choices = discover_library_choices()
+        choice_id = run_library_location_chooser(pygame, screen, theme, choices)
+        if choice_id != "internal":
+            chosen_disk = next((c["disk"] for c in choices if c["id"] == choice_id), None)
+            if chosen_disk is not None:
+                needs_format = not chosen_disk.partitions or not any(
+                    p.filesystem for p in chosen_disk.partitions
+                )
+                confirmed = False
+                if needs_format:
+                    confirmed = run_format_confirmation(pygame, screen, theme, chosen_disk)
+                    if not confirmed:
+                        add_line("info", "Format cancelled; using internal storage.", "muted")
+                        choice_id = "internal"
+                if choice_id != "internal":
+                    try:
+                        library = provision_hdd_library(chosen_disk, config, confirmed_format=confirmed)
+                        rom_root = str(library.rom_root)
+                        add_line("success", f"Library provisioned on {chosen_disk.path}: {library.root}")
+                        add_line("info", f"Config saved to {config_path()}", "muted")
+                    except gamebox_storage.StorageError as exc:
+                        add_line("failure", f"Could not provision HDD: {exc}", "failure")
+                        add_line("info", "Falling back to internal storage.", "muted")
+                        choice_id = "internal"
+        if choice_id == "internal" and not rom_root:
+            config, provisioned = ensure_library_config(config)
+            if provisioned:
+                rom_root = configured_rom_root(config)
+                add_line("success", f"Internal library provisioned: {gamebox_library.INTERNAL_LIBRARY_ROOT}")
+                add_line("info", f"Config saved to {config_path()}", "muted")
+    elif not rom_root and not force_picker:
         config, provisioned = ensure_library_config(config)
         if provisioned:
             rom_root = configured_rom_root(config)
@@ -772,6 +1010,97 @@ def self_test():
         result_config, was_provisioned = ensure_library_config(existing_config)
         assert not was_provisioned
         assert result_config["rom_root"] == "/tmp/roms"
+
+        os.environ["GAMEBOX_NO_DISK_CHOOSER"] = "1"
+        assert should_offer_library_choice({}) is False
+        os.environ.pop("GAMEBOX_NO_DISK_CHOOSER", None)
+        assert should_offer_library_choice({"rom_root": "/tmp/roms"}) is False
+        assert should_offer_library_choice({"config_version": 1, "library_root": "/tmp/lib", "library_id": "x"}) is False
+
+        class MockStorageResult:
+            def __init__(self, returncode=0, stdout="", stderr=""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = stderr
+
+        import json as _json
+        mock_lsblk = _json.dumps({
+            "blockdevices": [
+                {"name": "nvme0n1", "path": "/dev/nvme0n1", "size": 512110190592, "type": "disk",
+                 "model": "System SSD", "tran": "nvme", "rm": False, "ro": False,
+                 "children": [{"name": "nvme0n1p1", "path": "/dev/nvme0n1p1", "size": 509333336064,
+                               "fstype": "btrfs", "uuid": "root-uuid", "mountpoint": "/"}]},
+                {"name": "sda", "path": "/dev/sda", "size": 2000398934016, "type": "disk",
+                 "model": "Data HDD", "tran": "sata", "rm": False, "ro": False,
+                 "children": [{"name": "sda1", "path": "/dev/sda1", "size": 2000398934016,
+                               "fstype": "ext4", "uuid": "hdd-uuid", "mountpoint": None}]},
+            ]
+        })
+
+        def mock_storage_runner(cmd, **kwargs):
+            cmd_str = " ".join(str(c) for c in cmd)
+            if "lsblk" in cmd_str:
+                return MockStorageResult(0, mock_lsblk)
+            return MockStorageResult(0)
+
+        assert should_offer_library_choice({}, storage_runner=mock_storage_runner) is True
+
+        def empty_storage_runner(cmd, **kwargs):
+            return MockStorageResult(0, _json.dumps({"blockdevices": []}))
+
+        assert should_offer_library_choice({}, storage_runner=empty_storage_runner) is False
+
+        choices = discover_library_choices(storage_runner=mock_storage_runner)
+        assert len(choices) == 2, f"expected internal + 1 HDD, got {len(choices)}"
+        assert choices[0]["id"] == "internal"
+        assert choices[0]["label"] == "Internal Storage"
+        assert choices[1]["id"] == "/dev/sda"
+        assert "Data HDD" in choices[1]["label"]
+        assert choices[1]["disk"] is not None
+        assert choices[1]["disk"].name == "sda"
+
+        hdd_config = {}
+        hdd_disk = choices[1]["disk"]
+        hdd_mount = root / "hdd-mount"
+        hdd_mount.mkdir()
+
+        def provision_mock_runner(cmd, **kwargs):
+            cmd_str = " ".join(str(c) for c in cmd)
+            if "lsblk" in cmd_str:
+                return MockStorageResult(0, mock_lsblk)
+            if "blkid" in cmd_str:
+                return MockStorageResult(0, "hdd-uuid\n")
+            if "mount" in cmd_str and "umount" not in cmd_str:
+                return MockStorageResult(0)
+            return MockStorageResult(0)
+
+        import unittest.mock as _mock
+        with _mock.patch.object(gamebox_storage, "external_mount_path", return_value=hdd_mount), \
+             _mock.patch.object(gamebox_storage, "mount_partition"), \
+             _mock.patch.object(gamebox_storage, "set_ownership"), \
+             _mock.patch.object(gamebox_storage, "ensure_fstab_entry", return_value=True), \
+             _mock.patch.object(gamebox_storage, "provision_external_library",
+                                return_value=("hdd-uuid", hdd_mount)):
+            result_library = provision_hdd_library(hdd_disk, hdd_config,
+                                                    storage_runner=provision_mock_runner)
+            assert result_library.root == hdd_mount
+            assert hdd_config.get("config_version") == 1
+            assert hdd_config.get("library_root") == str(hdd_mount)
+            assert hdd_config.get("library_id") == result_library.library_id
+            assert hdd_config.get("library_device_uuid") == "hdd-uuid"
+
+        empty_disk = gamebox_storage.Disk(path="/dev/sdb", name="sdb", size_bytes=4000787030016,
+                                           model="Empty Disk", transport="sata")
+        try:
+            provision_hdd_library(empty_disk, {}, storage_runner=provision_mock_runner)
+            raise AssertionError("expected StorageConfirmationRequired")
+        except gamebox_storage.StorageConfirmationRequired:
+            pass
+
+        with _mock.patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = False
+            assert text_library_location_prompt(choices) == "internal"
+            assert text_format_confirmation(hdd_disk) is False
 
         invalid_path = root / "invalid.json"
         invalid_path.write_text("{")

@@ -301,6 +301,78 @@ class Theme:
 
         self.footer(screen, [("A", "select", True), ("B", "desktop", False)])
 
+    def draw_choice(self, screen, title, subtitle, options, selected, moment, warning=None,
+                    footer=None, title_color=None):
+        self.render_background(screen, moment)
+        margin = self.size(60)
+        color = title_color or self.colors["text"]
+        title_text = self.font(42, bold=True).render(title, True, color)
+        screen.blit(title_text, (margin, self.size(36)))
+        pygame.draw.rect(screen, color, (margin, self.size(92), self.size(72), self.size(4)), border_radius=self.size(2))
+
+        y = self.size(120)
+        if subtitle:
+            for line in self._wrap_text(subtitle, self.font(26), self.width - 2 * margin):
+                text = self.font(26).render(line, True, self.colors["muted"])
+                screen.blit(text, (margin, y))
+                y += self.size(36)
+            y += self.size(12)
+
+        if warning:
+            warn_lines = self._wrap_text(warning, self.font(25, bold=True), self.width - 2 * margin)
+            for line in warn_lines:
+                text = self.font(25, bold=True).render(line, True, self.colors["failure"])
+                screen.blit(text, (margin, y))
+                y += self.size(34)
+            y += self.size(12)
+
+        row_height = self.size(64)
+        available = self.height - y - self.size(120) - margin
+        visible = max(1, min(len(options), int(available // row_height)))
+        panel_height = visible * row_height + self.size(24)
+        panel_rect = pygame.Rect(margin, y, self.width - 2 * margin, panel_height)
+        self.panel(screen, panel_rect)
+        offset = max(0, min(selected - visible + 1, len(options) - visible))
+        for row, option in enumerate(options[offset:offset + visible]):
+            index = offset + row
+            label = option["label"] if isinstance(option, dict) else str(option)
+            detail = option.get("detail", "") if isinstance(option, dict) else ""
+            disabled = option.get("disabled", False) if isinstance(option, dict) else False
+            rect = pygame.Rect(panel_rect.x + self.size(16), panel_rect.y + self.size(12) + row * row_height,
+                               panel_rect.width - self.size(32), row_height - self.size(8))
+            if index == selected and not disabled:
+                self.focus_ring(screen, rect)
+            if disabled:
+                color = self.colors["border"]
+            elif index == selected:
+                color = self.colors["text"]
+            else:
+                color = self.colors["muted"]
+            label_text = self.fit_text(self.font(28, bold=index == selected), label, color, rect.width - self.size(36))
+            screen.blit(label_text, (rect.x + self.size(18), rect.y + self.size(4)))
+            if detail:
+                detail_text = self.fit_text(self.font(20), detail, self.colors["muted"], rect.width - self.size(36))
+                screen.blit(detail_text, (rect.x + self.size(18), rect.y + self.size(34)))
+        if len(options) > visible:
+            hint = self.font(20).render(f"{offset + 1}-{offset + visible} of {len(options)}", True, self.colors["muted"])
+            screen.blit(hint, (self.width - margin - hint.get_width(), panel_rect.bottom + self.size(8)))
+        self.footer(screen, footer or [("A", "select", True), ("B", "back", False)])
+
+    def _wrap_text(self, text, font, max_width):
+        lines = []
+        current = ""
+        for word in text.split():
+            trial = (current + " " + word).strip()
+            if font.size(trial)[0] <= max_width:
+                current = trial
+            else:
+                if current:
+                    lines.append(current)
+                current = word
+        if current:
+            lines.append(current)
+        return lines or [""]
+
     def draw_picker(self, screen, current, entries, selected, mapping_lines, moment):
         self.render_background(screen, moment)
         margin = self.size(60)
