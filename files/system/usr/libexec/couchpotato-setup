@@ -583,13 +583,13 @@ def format_status(config):
     return lines
 
 
-def migrate_to_library(config, dst_root, dst_uuid=None, progress=None):
+def migrate_to_library(config, dst_root, dst_uuid=None, progress=None, already_copied=False):
     src = current_library(config)
     if src and Path(src.root) == Path(dst_root):
         return {"skipped": True, "reason": "already the active library"}
     dst_library = gamebox_library.provision_library(dst_root)
     result = None
-    if src:
+    if src and not already_copied:
         result = gamebox_migrate.migrate_library(src.root, dst_root, progress=progress)
     apply_library_config(config, dst_library, dst_uuid)
     save_config(config)
@@ -645,7 +645,7 @@ def run_text_switch(config, dst_root, dst_uuid=None):
     if not text_confirm(f"Switch Gamebox Library to {dst_root}?"):
         print("Aborted; configuration unchanged.")
         return False
-    outcome = migrate_to_library(config, dst_root, dst_uuid)
+    outcome = migrate_to_library(config, dst_root, dst_uuid, already_copied=bool(src))
     print(f"Library switched to {outcome['dst']}.")
     if outcome.get("src") and text_confirm(f"Remove the old verified files at {outcome['src']}?"):
         removed = gamebox_migrate.cleanup_source(outcome["src"], dst_root)
@@ -677,7 +677,8 @@ def run_storage_text(config):
             internal = gamebox_library.ensure_internal_library()
             run_text_switch(config, str(internal.root), None)
         elif choice == "2":
-            result = text_external_disk_flow(config, save=False)
+            flow_config = json.loads(json.dumps(config))
+            result = text_external_disk_flow(flow_config, save=False)
             if result:
                 dst_root = gamebox_library.legacy_library(result).root
                 dst_uuid = gamebox_storage.get_mount_uuid(dst_root)
@@ -765,6 +766,8 @@ def run_gui_switch(pygame, screen, theme, config, dst_root, dst_uuid=None):
         if proceed != 0:
             return
         result, error = run_migration_gui(pygame, screen, theme, str(src.root), str(dst_root))
+        if error == "cancelled":
+            return
         if error:
             run_choice_dialog(
                 pygame, screen, theme,
@@ -800,7 +803,7 @@ def run_gui_switch(pygame, screen, theme, config, dst_root, dst_uuid=None):
         )
         if switched != 0:
             return
-    outcome = migrate_to_library(config, dst_root, dst_uuid)
+    outcome = migrate_to_library(config, dst_root, dst_uuid, already_copied=bool(src))
     if outcome.get("src"):
         cleanup = run_choice_dialog(
             pygame, screen, theme,
@@ -869,7 +872,8 @@ def run_storage_gui(config):
             def add_line(icon, text, tone="normal"):
                 lines.append({"icon": icon, "text": text, "tone": tone})
 
-            rom_root = run_external_disk_flow(pygame, screen, theme, config, add_line, save=False)
+            flow_config = json.loads(json.dumps(config))
+            rom_root = run_external_disk_flow(pygame, screen, theme, flow_config, add_line, save=False)
             if rom_root:
                 dst_root = gamebox_library.legacy_library(rom_root).root
                 dst_uuid = gamebox_storage.get_mount_uuid(dst_root)
@@ -1708,6 +1712,14 @@ def self_test():
             "library_id": "src-lib-id",
             "countdown_seconds": 7,
         }
+        flow_config = json.loads(json.dumps(switch_config))
+        with _mock.patch.object(gamebox_storage, "is_user_mount_target", return_value=True), \
+             _mock.patch.object(gamebox_storage, "is_system_mount_target", return_value=False), \
+             _mock.patch.object(gamebox_storage, "get_mount_uuid", return_value="hdd-uuid-9999"):
+            adopt_mounted_library(str(adopt_root), flow_config, storage_runner=mock_storage_runner, save=False)
+        assert current_library(switch_config).root == src_lib, \
+            "provisional adoption of another disk must not change the active library"
+        assert current_library(flow_config).root == adopt_root
         dst_lib = root / "dst-library"
         outcome = migrate_to_library(switch_config, str(dst_lib), None)
         assert outcome["skipped"] is False
@@ -1721,6 +1733,14 @@ def self_test():
         assert (src_lib / "ROMs" / "gba" / "game.gba").exists(), "source files must be kept"
         same = migrate_to_library(switch_config, str(dst_lib), None)
         assert same["skipped"] is True, "switching to the active library should be a no-op"
+        third_lib = root / "third-library"
+        pre = migrate_to_library(switch_config, str(third_lib), None, already_copied=True)
+        assert pre["skipped"] is False and pre["copied_files"] == 0
+        assert switch_config["library_root"] == str(third_lib)
+        assert not (third_lib / "ROMs" / "gba" / "game.gba").exists(), \
+            "already_copied=True must not copy files again"
+        switch_config["library_root"] = str(dst_lib)
+        switch_config["library_id"] = json.loads((dst_lib / ".gamebox-library").read_text())["library_id"]
 
         for key in ("COUCHPOTATO_ROM_ROOT", "GAMEBOX_ROM_ROOT", "GAMEBOX_LIBRARY_ROOT", "GAMEBOX_LIBRARY_ID"):
             os.environ.pop(key, None)

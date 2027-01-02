@@ -86,6 +86,10 @@ def plan_migration(src_root, dst_root):
         raise MigrationError(f"source library is not an available directory: {src_root}")
     if not dst_root.is_dir():
         raise MigrationError(f"destination library is not an available directory: {dst_root}")
+    src_resolved = src_root.resolve()
+    dst_resolved = dst_root.resolve()
+    if dst_resolved == src_resolved or dst_resolved in src_resolved.parents or src_resolved in dst_resolved.parents:
+        raise MigrationError(f"source and destination must not contain one another: {src_root} vs {dst_root}")
     used = library_usage_bytes(src_root)
     free = shutil.disk_usage(dst_root).free
     if used > free:
@@ -175,6 +179,20 @@ def self_test():
         plan = plan_migration(src, dst)
         assert plan["used_bytes"] > 0
         assert plan["free_bytes"] >= plan["used_bytes"]
+
+        nested = src / "nested"
+        nested.mkdir()
+        try:
+            plan_migration(src, nested)
+            raise AssertionError("expected MigrationError for destination inside source")
+        except MigrationError as exc:
+            assert "must not contain one another" in str(exc)
+        try:
+            plan_migration(nested, src)
+            raise AssertionError("expected MigrationError for source inside destination")
+        except MigrationError as exc:
+            assert "must not contain one another" in str(exc)
+        nested.rmdir()
 
         events = []
         result = migrate_library(src, dst, progress=lambda f, b, rel: events.append((f, rel)))
