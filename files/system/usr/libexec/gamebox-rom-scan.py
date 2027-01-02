@@ -144,7 +144,7 @@ def build_entry(system, rom):
 def main():
     config = load_config()
     try:
-        library = gamebox_library.resolve_library(default_rom_root=config["rom_root"])
+        library = gamebox_library.resolve_library(default_rom_root=config["rom_root"], provision_internal=False)
         rom_systems = config["systems"] if library.requires_marker else ()
         gamebox_library.validate_library(library, rom_systems)
     except gamebox_library.LibraryUnavailable as exc:

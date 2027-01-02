@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid as uuid_module
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,9 @@ LIBRARY_ID_ENV = "GAMEBOX_LIBRARY_ID"
 LIBRARY_UUID_ENV = "GAMEBOX_LIBRARY_DEVICE_UUID"
 ROM_ROOT_ENV_VARS = ("COUCHPOTATO_ROM_ROOT", "GAMEBOX_ROM_ROOT")
 LIBRARY_SETTING_KEYS = ("library_root", "library_device_uuid", "library_id")
+INTERNAL_LIBRARY_ROOT = "/var/home/gamebox/GameboxLibrary"
+LEGACY_DEFAULT_ROM_ROOT = "/var/home/gamebox/Emulation/ROMs"
+LIBRARY_SUBDIRS = ("ROMs/gba", "ROMs/n64", "ROMs/ps2", "ROMs/wii", "Steam", "Movies", "TV", "Music")
 
 
 class LibraryUnavailable(RuntimeError):
@@ -27,6 +31,71 @@ class Library:
     library_id: str | None = None
     device_uuid: str | None = None
     requires_marker: bool = False
+
+
+def generate_library_id():
+    return uuid_module.uuid4().hex
+
+
+def write_marker(root, library_id):
+    marker_path = Path(root) / MARKER_NAME
+    marker_path.write_text(json.dumps({
+        "format_version": MARKER_FORMAT_VERSION,
+        "library_id": library_id,
+    }, indent=2) + "\n")
+
+
+def provision_library(root, library_id=None):
+    root = Path(root)
+    library_id = library_id or generate_library_id()
+    root.mkdir(parents=True, exist_ok=True)
+    for subdir in LIBRARY_SUBDIRS:
+        (root / subdir).mkdir(parents=True, exist_ok=True)
+    marker_path = root / MARKER_NAME
+    if marker_path.exists():
+        try:
+            marker = json.loads(marker_path.read_text())
+            if marker.get("library_id"):
+                library_id = marker["library_id"]
+        except (OSError, json.JSONDecodeError):
+            pass
+    write_marker(root, library_id)
+    return Library(root, root / "ROMs", library_id, None, True)
+
+
+def ensure_internal_library(environ=None):
+    environ = os.environ if environ is None else environ
+    root = Path(environ.get("GAMEBOX_INTERNAL_LIBRARY_ROOT", INTERNAL_LIBRARY_ROOT))
+    return provision_library(root)
+
+
+def internal_library_settings(root=None, library_id=None):
+    root = Path(root or INTERNAL_LIBRARY_ROOT)
+    if library_id is None:
+        marker_path = root / MARKER_NAME
+        if marker_path.is_file():
+            try:
+                library_id = json.loads(marker_path.read_text()).get("library_id")
+            except (OSError, json.JSONDecodeError):
+                library_id = None
+        if not library_id:
+            library_id = generate_library_id()
+    return {
+        "config_version": CONFIG_VERSION,
+        "library_root": str(root),
+        "library_id": library_id,
+    }
+
+
+def detect_legacy_rom_content(legacy_root=None, environ=None):
+    environ = os.environ if environ is None else environ
+    legacy_root = Path(legacy_root or environ.get("GAMEBOX_LEGACY_ROM_ROOT", LEGACY_DEFAULT_ROM_ROOT))
+    if not legacy_root.is_dir():
+        return None
+    rom_files = [p for p in legacy_root.rglob("*") if p.is_file()]
+    if not rom_files:
+        return None
+    return {"path": str(legacy_root), "file_count": len(rom_files)}
 
 
 def settings_path():
@@ -94,7 +163,7 @@ def legacy_library(rom_root):
     return Library(root, path)
 
 
-def resolve_library(default_rom_root=None, settings=None, environ=None):
+def resolve_library(default_rom_root=None, settings=None, environ=None, provision_internal=True):
     environ = os.environ if environ is None else environ
     settings = load_settings() if settings is None else settings
     env_root = environ.get(LIBRARY_ROOT_ENV)
@@ -119,6 +188,8 @@ def resolve_library(default_rom_root=None, settings=None, environ=None):
         return legacy_library(settings["rom_root"])
     if default_rom_root:
         return legacy_library(default_rom_root)
+    if provision_internal:
+        return ensure_internal_library(environ)
     raise LibraryUnavailable("no Gamebox Library or ROM folder is configured")
 
 
@@ -283,6 +354,55 @@ def self_test():
         expect_unavailable(lambda: load_settings(broken_path))
         marker_path.write_text(json.dumps({"format_version": True, "library_id": "library-one"}))
         expect_unavailable(lambda: validate_library(configured))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        internal_root = root / "internal-library"
+        library = provision_library(internal_root)
+        assert library.root == internal_root
+        assert library.rom_root == internal_root / "ROMs"
+        assert library.requires_marker
+        assert library.library_id
+        for subdir in LIBRARY_SUBDIRS:
+            assert (internal_root / subdir).is_dir(), f"missing {subdir}"
+        marker = json.loads((internal_root / MARKER_NAME).read_text())
+        assert marker["format_version"] == MARKER_FORMAT_VERSION
+        assert marker["library_id"] == library.library_id
+        validate_library(library, ["gba", "n64", "ps2", "wii"])
+
+        library2 = provision_library(internal_root)
+        assert library2.library_id == library.library_id, "provision should preserve existing library_id"
+
+        fresh_root = root / "fresh-library"
+        lib_a = provision_library(fresh_root)
+        lib_b = provision_library(fresh_root)
+        assert lib_a.library_id == lib_b.library_id
+
+        settings = internal_library_settings(internal_root)
+        assert settings["config_version"] == CONFIG_VERSION
+        assert settings["library_root"] == str(internal_root)
+        assert settings["library_id"] == library.library_id
+
+        resolved = resolve_library(settings={}, environ={"GAMEBOX_INTERNAL_LIBRARY_ROOT": str(root / "auto")}, provision_internal=True)
+        assert resolved.root == root / "auto"
+        assert resolved.requires_marker
+        assert (root / "auto" / MARKER_NAME).is_file()
+        validate_library(resolved, ["gba", "n64", "ps2", "wii"])
+
+        expect_unavailable(lambda: resolve_library(settings={}, environ={}, provision_internal=False))
+
+        legacy_dir = root / "legacy-roms"
+        legacy_dir.mkdir()
+        assert detect_legacy_rom_content(legacy_dir) is None
+        (legacy_dir / "game.gba").write_bytes(b"rom")
+        detected = detect_legacy_rom_content(legacy_dir)
+        assert detected is not None
+        assert detected["file_count"] == 1
+        assert detect_legacy_rom_content(root / "nonexistent") is None
+
+        new_id = generate_library_id()
+        assert isinstance(new_id, str) and len(new_id) == 32
+        assert generate_library_id() != new_id
     print("gamebox_library self-test OK")
 
 

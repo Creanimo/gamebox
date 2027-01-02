@@ -246,6 +246,61 @@ class Theme:
             hint = self.font(22).render(f"{start + 1}-{end} of {len(lines)} lines", True, self.colors["muted"])
             screen.blit(hint, (self.width - margin - hint.get_width(), self.height - self.size(60)))
 
+    def draw_availability(self, screen, message, selected, moment):
+        self.render_background(screen, moment)
+        margin = self.size(60)
+        title = self.font(42, bold=True).render("Gamebox Library Unavailable", True, self.colors["failure"])
+        screen.blit(title, (margin, self.size(36)))
+        pygame.draw.rect(screen, self.colors["failure"], (margin, self.size(92), self.size(72), self.size(4)), border_radius=self.size(2))
+
+        panel_rect = pygame.Rect(margin, self.size(140), self.width - 2 * margin, self.size(220))
+        self.panel(screen, panel_rect)
+        msg_font = self.font(28, mono=True)
+        words = message.split()
+        lines = []
+        current_line = ""
+        max_width = panel_rect.width - self.size(56)
+        for word in words:
+            trial = (current_line + " " + word).strip()
+            if msg_font.size(trial)[0] <= max_width:
+                current_line = trial
+            else:
+                if current_line:
+                    lines.append(current_line)
+                current_line = word
+        if current_line:
+            lines.append(current_line)
+        y = panel_rect.y + self.size(24)
+        for line in lines[:4]:
+            text = msg_font.render(line, True, self.colors["text"])
+            screen.blit(text, (panel_rect.x + self.size(28), y))
+            y += self.size(40)
+
+        hint = self.font(24).render(
+            "The configured library location has not been changed.",
+            True, self.colors["muted"],
+        )
+        screen.blit(hint, (margin, panel_rect.bottom + self.size(20)))
+
+        options = [
+            ("Retry", "Re-check the library now"),
+            ("Start Steam Anyway", "Skip library-dependent setup for this session"),
+            ("Return to Desktop", "Exit without starting Steam"),
+        ]
+        option_y = panel_rect.bottom + self.size(70)
+        row_height = self.size(56)
+        for index, (label, description) in enumerate(options):
+            rect = pygame.Rect(margin, option_y + index * row_height, self.width - 2 * margin, row_height - self.size(8))
+            if index == selected:
+                self.focus_ring(screen, rect)
+            color = self.colors["text"] if index == selected else self.colors["muted"]
+            label_text = self.font(30, bold=index == selected).render(label, True, color)
+            screen.blit(label_text, (rect.x + self.size(24), rect.y + self.size(4)))
+            desc_text = self.fit_text(self.font(22), description, self.colors["muted"], rect.width - self.size(48) - label_text.get_width())
+            screen.blit(desc_text, (rect.x + self.size(36) + label_text.get_width(), rect.y + self.size(10)))
+
+        self.footer(screen, [("A", "select", True), ("B", "desktop", False)])
+
     def draw_picker(self, screen, current, entries, selected, mapping_lines, moment):
         self.render_background(screen, moment)
         margin = self.size(60)

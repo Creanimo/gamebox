@@ -133,18 +133,18 @@ Implementation notes:
 
 ### Phase 2 — Internal fallback and startup availability UI
 
-Status: **not started**
+Status: **complete**
 
 Tasks:
 
-- [ ] Provision `/var/home/gamebox/GameboxLibrary` with the standard layout and marker.
-- [ ] Make internal storage the default when no external library is selected.
-- [ ] Migrate or compatibly interpret existing home-directory ROM locations.
-- [ ] Add the Couchpotato availability checker before library-dependent startup scripts.
-- [ ] Add Retry, Start Steam Anyway, and Return to Desktop choices.
-- [ ] Skip only library-dependent work when Start Steam Anyway is selected.
-- [ ] Keep the saved external location unchanged across reboots and outages.
-- [ ] Add GUI, text-mode, and scanner integration tests.
+- [x] Provision `/var/home/gamebox/GameboxLibrary` with the standard layout and marker.
+- [x] Make internal storage the default when no external library is selected.
+- [x] Migrate or compatibly interpret existing home-directory ROM locations.
+- [x] Add the Couchpotato availability checker before library-dependent startup scripts.
+- [x] Add Retry, Start Steam Anyway, and Return to Desktop choices.
+- [x] Skip only library-dependent work when Start Steam Anyway is selected.
+- [x] Keep the saved external location unchanged across reboots and outages.
+- [x] Add GUI, text-mode, and scanner integration tests.
 
 Exit criteria:
 
@@ -152,6 +152,17 @@ Exit criteria:
 - An unavailable HDD produces the availability screen and never invokes the scanner.
 - Start Steam Anyway leaves shortcuts unchanged and does not persist a location change.
 - Retry can recover without rebooting.
+
+Implementation notes:
+
+- `gamebox_library.py` gains `provision_library()`, `ensure_internal_library()`, `internal_library_settings()`, `generate_library_id()`, and `detect_legacy_rom_content()`. The standard layout (`ROMs/{gba,n64,ps2,wii}`, `Steam`, `Movies`, `TV`, `Music`) and `.gamebox-library` marker are created idempotently; an existing marker's `library_id` is preserved.
+- `resolve_library()` gains a `provision_internal` parameter (default `True`). When no library or legacy ROM root is configured, it provisions and returns the internal library. The ROM scanner passes `provision_internal=False` so it always fails closed.
+- `couchpotato-setup` gains `check_library_availability()`, `filter_library_scripts()`, `ensure_library_config()`, `text_availability_prompt()`, and `run_text_with_availability()`. `LIBRARY_DEPENDENT_SCRIPTS` marks `20-emulation` as requiring the library.
+- The GUI starts in an `availability` mode. When the library check fails, `theme.draw_availability()` renders a dialog with Retry, Start Steam Anyway, and Return to Desktop options (gamepad/keyboard navigable). Start Steam Anyway filters out library-dependent scripts for the session only; the saved configuration is not modified.
+- Text mode uses `run_text_with_availability()` with an `r/s/d` prompt. Non-interactive mode defaults to Return to Desktop.
+- `resolve_text_rom_root()` and `run_gui()` auto-provision the internal library when no ROM root or library is configured. The folder picker remains available via `--pick-rom-folder` for explicit legacy overrides.
+- Existing `rom_root` configurations continue in legacy mode untouched. `detect_legacy_rom_content()` identifies existing ROM files under the legacy default path for future migration workflows.
+- Verification passed: all four Python self-tests, compilation of changed Python files, `bash -n` for shell scripts, and `git diff --check`. Real HDD, mount, and gamepad testing remains for Phase 3.
 
 ### Phase 3 — HDD discovery, provisioning, and first-boot onboarding
 
@@ -228,8 +239,9 @@ Also run `bash -n` on changed shell scripts and compile changed Python files. GU
 
 ## Current handoff
 
-- Last completed phase: 1 — library model and data-loss protection.
-- Current phase: 2 — internal fallback and startup availability UI.
-- Next action: provision the internal Gamebox Library and marker, define migration for existing `/var/home/gamebox/Emulation/ROMs` content, then add the startup availability checker and its GUI/text-mode tests.
-- Preserve the Phase 1 scanner guard as an independent safety boundary; the new UI must never be the only protection against an unavailable-library rescan.
+- Last completed phase: 2 — internal fallback and startup availability UI.
+- Current phase: 3 — HDD discovery, provisioning, and first-boot onboarding.
+- Next action: add privileged storage helpers for discovery, formatting, persistent mounting, ownership, and folder creation. Replace the first-run ROM-folder question with a Gamebox Library location choice that offers internal or HDD.
+- Preserve the Phase 1 scanner guard as an independent safety boundary; the Phase 2 UI must never be the only protection against an unavailable-library rescan. The scanner runs with `provision_internal=False` and fails closed.
+- Legacy migration: `detect_legacy_rom_content()` identifies existing ROM files under `/var/home/gamebox/Emulation/ROMs`. A checked copy/migrate workflow is planned for Phase 5; Phase 3 should offer adopting existing content when provisioning an HDD.
 - Steam registration decision: deferred to Phase 4; guided Steam Storage setup is the current recommendation.

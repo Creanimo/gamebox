@@ -59,14 +59,21 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   (`rom_root` for legacy setups, `library_root` for versioned Gamebox Libraries, and
   `countdown_seconds`). `couchpotato-setup config` prints the file path and current
   contents.
-- **First-run ROM folder picker:** if `library_root` and `rom_root` are unset, a
-  fullscreen folder browser asks where to discover ROMs. D-pad/arrow keys navigate,
-  A/Enter enters a sub-folder or confirms "[Use this folder]", B/Esc cancels to the desktop. The folder-to-emulator
-  mapping from `rom-systems.json` is displayed read-only above the controls.
-  `--rom-root PATH` sets the folder directly, `--pick-rom-folder` reopens the picker.
+- **Internal library default:** if `library_root` and `rom_root` are unset, the
+  internal Gamebox Library at `/var/home/gamebox/GameboxLibrary` is provisioned
+  automatically with the standard layout and marker. No folder picker is shown.
+- **First-run ROM folder picker:** `--pick-rom-folder` opens a fullscreen folder
+  browser for explicit legacy ROM folder selection. D-pad/arrow keys navigate,
+  A/Enter enters a sub-folder or confirms "[Use this folder]", B/Esc cancels to the
+  desktop. The folder-to-emulator mapping from `rom-systems.json` is displayed
+  read-only above the controls. `--rom-root PATH` sets the folder directly.
   The choice is exported to startup scripts as `COUCHPOTATO_ROM_ROOT` (and
   `GAMEBOX_ROM_ROOT` for the scanner). A configured `library_root` instead derives
   `<library_root>/ROMs` and exports the library identity for validation.
+- **Library availability UI:** when the configured library is unavailable, a dialog
+  offers Retry, Start Steam Anyway (skips library-dependent scripts for the session
+  only), and Return to Desktop. The saved location is never changed. Text mode
+  offers the same choices via an `r/s/d` prompt.
 - **Gamebox Library:** the versioned configuration, marker format, availability
   rules, and phased rollout are documented in [docs/gamebox-library.md](docs/gamebox-library.md).
 - **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
@@ -98,7 +105,8 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
 - **PS2:** PCSX2 flatpak (`net.pcsx2.PCSX2`)
 - **Wii / GameCube:** native `dolphin-emu` from the official Fedora repos, so real
   Wiimotes work without flatpak sandbox limitations
-- ROMs live in `/var/home/gamebox/Emulation/ROMs/{gba,n64,ps2,wii}`, BIOS files in
+- ROMs live in `<library_root>/ROMs/{gba,n64,ps2,wii}` (default:
+  `/var/home/gamebox/GameboxLibrary/ROMs`), BIOS files in
   `/var/home/gamebox/Emulation/BIOS` (PS2 needs your own dump)
 - At every login, the `20-emulation` startup script (run by couchpotato-setup with
   visible progress) grants RetroArch and PCSX2 access to the selected ROM folder and
