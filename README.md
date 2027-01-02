@@ -91,7 +91,15 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   and idempotently add `Gamebox Movies`/`Gamebox TV`/`Gamebox Music` sources to Kodi.
   These scripts are library-dependent: they are skipped when the library is
   unavailable and never run against an invalid library.
+- **Storage management:** `couchpotato-setup storage` shows the library location,
+  device, availability, and free space, and moves the library between internal
+  storage and an external disk via a checked copy (free-space check, per-file size
+  checks, full verification pass). The saved location only changes after a verified
+  copy and explicit confirmation; original files are kept until then, and failed
+  migrations leave config and files untouched. Steam games are moved with Steam's
+  own Storage manager, not by the migrator.
 - **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
+  `couchpotato-setup storage [--no-gui]`,
   `couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD]
   [--no-countdown] [--rom-root PATH] [--pick-rom-folder]`,
   `couchpotato-setup self-test`.
@@ -200,6 +208,7 @@ session of gamebox.
 - [x] Gamebox Library phase 2: internal fallback and startup availability UI
 - [x] Gamebox Library phase 3: external disk adoption via KDE Partition Manager handoff
 - [x] Gamebox Library phase 4: Steam library access, idempotent Kodi media sources
+- [x] Gamebox Library phase 5: `couchpotato-setup storage` with checked, verified library migrations
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
@@ -213,6 +222,7 @@ python3 -B files/system/usr/libexec/gamebox_library.py --self-test
 python3 -B files/system/usr/libexec/gamebox_storage.py --self-test
 python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
 python3 -B files/system/usr/libexec/gamebox-kodi-sources.py --self-test
+python3 -B files/system/usr/libexec/gamebox_migrate.py --self-test
 python3 -B files/system/usr/libexec/couchpotato-setup self-test
 python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
 ```

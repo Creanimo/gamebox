@@ -229,21 +229,29 @@ Implementation notes:
 
 ### Phase 5 — Ongoing storage management and migration
 
-Status: **not started**
+Status: **complete** (hotplug/safe-removal handling deferred until real-hardware validation)
 
 Tasks:
 
-- [ ] Add Settings → Storage with location, device, availability, and free-space information.
-- [ ] Add explicit internal ↔ HDD location changes.
-- [ ] Add checked copy/migrate workflows with progress and free-space validation.
-- [ ] Keep original files until a migration is verified and confirmed.
-- [ ] Use Steam's own mechanisms for Steam game movement.
+- [x] Add Settings → Storage with location, device, availability, and free-space information.
+- [x] Add explicit internal ↔ HDD location changes.
+- [x] Add checked copy/migrate workflows with progress and free-space validation.
+- [x] Keep original files until a migration is verified and confirmed.
+- [x] Use Steam's own mechanisms for Steam game movement.
 - [ ] Consider hotplug handling and safe removal only after the preceding phases are stable.
 
 Exit criteria:
 
 - Users can change library locations without shell access or silent data movement.
 - Failed migrations leave the original configuration and files intact.
+
+Implementation notes:
+
+- New `couchpotato-setup storage [--no-gui]` subcommand (GUI choice dialogs or text menu; non-interactive mode is status-only and never changes anything) provides the Settings → Storage screen: current location, mode, library ID, device UUID, availability, used and free space (`gamebox_migrate.library_status()`), plus explicit moves to internal storage or an adopted external disk.
+- Moves go through `gamebox_migrate.migrate_library()`: free-space check against the destination, file-by-file copy with per-file size checks and progress callbacks, then a full verification pass comparing every copied file. The top-level `Steam` folder and the `.gamebox-library` marker are excluded from the copy — Steam games are moved with Steam's own Storage manager, and the destination keeps its own marker identity.
+- The saved configuration is only rewritten after a verified copy and an explicit confirm (`migrate_to_library()`); failed or cancelled migrations leave both the config and the original files untouched. Old files are kept by default; removal (`cleanup_source()`) only deletes files verified present at the destination and preserves the source marker.
+- External adoption inside the storage flow is provisional (`save=False`): the config still points at the old library until the migration verifies and the user confirms the switch.
+- Verification passed: all Python self-tests (including `gamebox_migrate.py`), `bash -n`, compilation, `git diff --check`. Hotplug and safe-removal UX remain deferred.
 
 ## Verification
 
@@ -254,6 +262,7 @@ python3 -B files/system/usr/libexec/gamebox_library.py --self-test
 python3 -B files/system/usr/libexec/gamebox_storage.py --self-test
 python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
 python3 -B files/system/usr/libexec/gamebox-kodi-sources.py --self-test
+python3 -B files/system/usr/libexec/gamebox_migrate.py --self-test
 python3 -B files/system/usr/libexec/couchpotato-setup self-test
 python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
 ```
@@ -262,9 +271,8 @@ Also run `bash -n` on changed shell scripts and compile changed Python files. GU
 
 ## Current handoff
 
-- Last completed phase: 4 — Steam, emulation, and Kodi integration (guided Steam Storage setup; idempotent Kodi sources).
-- Current phase: 5 — ongoing storage management and migration.
-- Next action: add Settings → Storage (location, device, availability, free space), explicit internal ↔ HDD changes, and checked copy/migrate workflows with free-space validation.
+- Last completed phase: 5 — ongoing storage management and migration (`couchpotato-setup storage`).
+- Current phase: none remaining in this plan — hotplug/safe-removal handling and real-hardware validation (ROM shortcuts through Steam, HDD unplug behavior, gamepad navigation of all dialogs) are the open follow-ups.
 - Preserve the Phase 1 scanner guard as an independent safety boundary; the Phase 2 UI must never be the only protection against an unavailable-library rescan. The scanner runs with `provision_internal=False` and fails closed.
 - **No destructive disk operations exist in couchpotato-setup.** Format/partition/mount are delegated to KDE Partition Manager. The couch UI only adopts already-mounted filesystems (mkdir + marker write).
 - Legacy migration: `detect_legacy_rom_content()` identifies existing ROM files under `/var/home/gamebox/Emulation/ROMs`. A checked copy/migrate workflow is planned for Phase 5.

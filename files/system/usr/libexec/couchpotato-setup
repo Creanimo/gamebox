@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import gamebox_library
+import gamebox_migrate
 import gamebox_storage
 
 SYSTEM_SCRIPTS_DIR = Path("/usr/share/couchpotato-setup/scripts")
@@ -314,7 +315,7 @@ def find_adoption_candidates(storage_runner=None):
     return candidates
 
 
-def adopt_mounted_library(mount_target, config, storage_runner=None):
+def adopt_mounted_library(mount_target, config, storage_runner=None, save=True):
     runner = storage_runner or gamebox_storage.default_runner
     target = Path(mount_target)
     if not target.is_dir():
@@ -342,7 +343,8 @@ def adopt_mounted_library(mount_target, config, storage_runner=None):
         "library_device_uuid": uuid,
     }
     config.update(settings)
-    save_config(config)
+    if save:
+        save_config(config)
     return library
 
 
@@ -401,7 +403,7 @@ def text_subfolder_prompt(target):
     return str(candidate)
 
 
-def text_external_disk_flow(config, storage_runner=None):
+def text_external_disk_flow(config, storage_runner=None, save=True):
     if not text_ask_external_disk():
         return None
     print("\nOpening KDE Partition Manager to set up your disk.", flush=True)
@@ -425,7 +427,7 @@ def text_external_disk_flow(config, storage_runner=None):
         return None
     target = text_subfolder_prompt(choice)
     try:
-        library = adopt_mounted_library(target, config, storage_runner=storage_runner)
+        library = adopt_mounted_library(target, config, storage_runner=storage_runner, save=save)
         print(f"Library adopted at {library.root}", flush=True)
         return str(library.rom_root)
     except gamebox_storage.StorageError as exc:
@@ -545,6 +547,346 @@ def run_text_with_availability(scripts, handoff, countdown, config, max_retries=
                 print(f"Skipping library-dependent scripts: {', '.join(skipped)}", flush=True)
             return run_text(active_scripts, handoff, countdown, config, all_scripts)
         return 0
+
+
+def current_library(config):
+    try:
+        return gamebox_library.resolve_library(settings=config, environ={}, provision_internal=False)
+    except gamebox_library.LibraryUnavailable:
+        return None
+
+
+def apply_library_config(config, library, device_uuid=None):
+    for key in gamebox_library.LIBRARY_SETTING_KEYS:
+        config.pop(key, None)
+    config.pop("rom_root", None)
+    config.update(gamebox_library.settings_for_library(library, device_uuid))
+
+
+def format_status(config):
+    status = gamebox_migrate.library_status(config=config, environ={})
+    lines = []
+    if status["ok"]:
+        lines.append(f"Library: {status['root']} ({status['mode']} mode)")
+        lines.append(f"ROM folder: {status['rom_root']}")
+        if status["library_id"]:
+            lines.append(f"Library ID: {status['library_id']}")
+        if status["device_uuid"]:
+            lines.append(f"Device UUID: {status['device_uuid']}")
+        lines.append(f"Used: {gamebox_storage.format_size(status['used_bytes'])}, "
+                     f"free on library filesystem: {gamebox_storage.format_size(status['free_bytes'])}")
+    else:
+        lines.append("Library unavailable:")
+        lines.append(status["error"])
+        if status["root"]:
+            lines.append(f"Configured location (unchanged): {status['root']}")
+    return lines
+
+
+def migrate_to_library(config, dst_root, dst_uuid=None, progress=None):
+    src = current_library(config)
+    if src and Path(src.root) == Path(dst_root):
+        return {"skipped": True, "reason": "already the active library"}
+    dst_library = gamebox_library.provision_library(dst_root)
+    result = None
+    if src:
+        result = gamebox_migrate.migrate_library(src.root, dst_root, progress=progress)
+    apply_library_config(config, dst_library, dst_uuid)
+    save_config(config)
+    export_rom_root(str(dst_library.rom_root), config)
+    return {
+        "skipped": False,
+        "src": str(src.root) if src else None,
+        "dst": str(dst_root),
+        "copied_files": result.copied_files if result else 0,
+        "copied_bytes": result.copied_bytes if result else 0,
+        "verified": bool(result and result.verified),
+    }
+
+
+def text_confirm(question, default=False):
+    if not sys.stdin.isatty():
+        return default
+    try:
+        answer = input(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+    except EOFError:
+        return default
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+def run_text_switch(config, dst_root, dst_uuid=None):
+    src = current_library(config)
+    if src and Path(src.root) == Path(dst_root):
+        print("Already using that library location.")
+        return True
+    if src:
+        try:
+            plan = gamebox_migrate.plan_migration(src.root, dst_root)
+        except gamebox_migrate.MigrationError as exc:
+            print(f"Cannot migrate: {exc}", file=sys.stderr)
+            return False
+        print(f"Will copy {gamebox_storage.format_size(plan['used_bytes'])} from {src.root} to {dst_root}.")
+        if not text_confirm(f"Copy library content to {dst_root}?"):
+            print("Aborted; configuration unchanged.")
+            return False
+
+        def progress(files, copied_bytes, rel):
+            if rel:
+                print(f"  copied {files} files ({gamebox_storage.format_size(copied_bytes)}) — {rel}", flush=True)
+
+        try:
+            result = gamebox_migrate.migrate_library(src.root, dst_root, progress=progress)
+        except gamebox_migrate.MigrationError as exc:
+            print(f"Migration failed: {exc}. Configuration and original files are unchanged.", file=sys.stderr)
+            return False
+        print(f"Verified copy of {result.copied_files} files.")
+    if not text_confirm(f"Switch Gamebox Library to {dst_root}?"):
+        print("Aborted; configuration unchanged.")
+        return False
+    outcome = migrate_to_library(config, dst_root, dst_uuid)
+    print(f"Library switched to {outcome['dst']}.")
+    if outcome.get("src") and text_confirm(f"Remove the old verified files at {outcome['src']}?"):
+        removed = gamebox_migrate.cleanup_source(outcome["src"], dst_root)
+        print(f"Removed {removed} old files.")
+    return True
+
+
+def run_storage_text(config):
+    if not sys.stdin.isatty():
+        for line in format_status(config):
+            print(line)
+        log("storage subcommand non-interactive; showing status only")
+        return 0
+    while True:
+        print()
+        for line in format_status(config):
+            print(line)
+        print()
+        print("  [1] Move library to internal storage")
+        print("  [2] Move library to an external disk")
+        print("  [q] Quit")
+        try:
+            choice = input("Choice: ").strip().lower()
+        except EOFError:
+            return 0
+        if choice in ("q", "quit", ""):
+            return 0
+        if choice == "1":
+            internal = gamebox_library.ensure_internal_library()
+            run_text_switch(config, str(internal.root), None)
+        elif choice == "2":
+            result = text_external_disk_flow(config, save=False)
+            if result:
+                dst_root = gamebox_library.legacy_library(result).root
+                dst_uuid = gamebox_storage.get_mount_uuid(dst_root)
+                run_text_switch(config, str(dst_root), dst_uuid)
+            else:
+                print("No external library adopted.")
+        else:
+            print("Please enter 1, 2, or q.")
+
+
+def run_migration_gui(pygame, screen, theme, src_root, dst_root):
+    events = queue.Queue()
+
+    def worker():
+        try:
+            result = gamebox_migrate.migrate_library(
+                src_root, dst_root,
+                progress=lambda f, b, rel: events.put(("progress", f, b, rel)),
+            )
+            events.put(("done", result, None))
+        except gamebox_migrate.MigrationError as exc:
+            events.put(("done", None, str(exc)))
+
+    threading.Thread(target=worker, daemon=True).start()
+    lines = [{"icon": "running", "text": f"Copying {src_root} to {dst_root}...", "tone": "normal"}]
+    clock = pygame.time.Clock()
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None, "cancelled"
+            if picker_action(pygame, event) == "back":
+                return None, "cancelled"
+        while True:
+            try:
+                ev = events.get_nowait()
+            except queue.Empty:
+                break
+            if ev[0] == "progress":
+                _f, files, copied_bytes, rel = ev
+                text = f"Copied {files} files ({gamebox_storage.format_size(copied_bytes)})"
+                if rel:
+                    text += f" — {rel}"
+                lines[-1] = {"icon": "running", "text": text, "tone": "normal"}
+                lines.append({"icon": "running", "text": "…", "tone": "muted"})
+            else:
+                return ev[1], ev[2]
+        theme.draw_log(screen, lines, [("B", "cancel", False)], time.monotonic())
+        pygame.display.flip()
+        clock.tick(30)
+
+
+def run_gui_switch(pygame, screen, theme, config, dst_root, dst_uuid=None):
+    src = current_library(config)
+    if src and Path(src.root) == Path(dst_root):
+        run_choice_dialog(
+            pygame, screen, theme,
+            title="Storage",
+            subtitle="That location is already the active Gamebox Library.",
+            options=[{"label": "OK", "detail": "Nothing to do"}],
+        )
+        return
+    if src:
+        try:
+            plan = gamebox_migrate.plan_migration(src.root, dst_root)
+        except gamebox_migrate.MigrationError as exc:
+            run_choice_dialog(
+                pygame, screen, theme,
+                title="Cannot Migrate",
+                subtitle="The library cannot be moved to the selected location.",
+                options=[{"label": "OK", "detail": "Configuration unchanged"}],
+                warning=str(exc),
+                title_color=theme.colors["failure"],
+            )
+            return
+        proceed = run_choice_dialog(
+            pygame, screen, theme,
+            title="Migrate Library",
+            subtitle=f"Copy {gamebox_storage.format_size(plan['used_bytes'])} from {src.root} to {dst_root}?",
+            options=[
+                {"label": "Copy and Verify", "detail": "Checked copy; originals are kept until you confirm"},
+                {"label": "Cancel", "detail": "Configuration unchanged"},
+            ],
+            footer=[("A", "select", True), ("B", "cancel", False)],
+        )
+        if proceed != 0:
+            return
+        result, error = run_migration_gui(pygame, screen, theme, str(src.root), str(dst_root))
+        if error:
+            run_choice_dialog(
+                pygame, screen, theme,
+                title="Migration Failed",
+                subtitle="The configuration and original files are unchanged.",
+                options=[{"label": "OK", "detail": "Nothing was switched"}],
+                warning=error,
+                title_color=theme.colors["failure"],
+            )
+            return
+        switched = run_choice_dialog(
+            pygame, screen, theme,
+            title="Verified Copy",
+            subtitle=f"{result.copied_files} files verified at {dst_root}. Switch the library now?",
+            options=[
+                {"label": "Switch Library", "detail": f"Use {dst_root} from now on"},
+                {"label": "Keep Current Library", "detail": "Configuration unchanged; copy stays on disk"},
+            ],
+            footer=[("A", "switch", True), ("B", "cancel", False)],
+        )
+        if switched != 0:
+            return
+    else:
+        switched = run_choice_dialog(
+            pygame, screen, theme,
+            title="Set Library Location",
+            subtitle=f"Use {dst_root} as the Gamebox Library? (No content to migrate.)",
+            options=[
+                {"label": "Switch Library", "detail": f"Use {dst_root}"},
+                {"label": "Cancel", "detail": "Configuration unchanged"},
+            ],
+            footer=[("A", "switch", True), ("B", "cancel", False)],
+        )
+        if switched != 0:
+            return
+    outcome = migrate_to_library(config, dst_root, dst_uuid)
+    if outcome.get("src"):
+        cleanup = run_choice_dialog(
+            pygame, screen, theme,
+            title="Library Switched",
+            subtitle=f"Now using {outcome['dst']}.",
+            options=[
+                {"label": "Keep Old Files", "detail": f"Leave the verified copy at {outcome['src']} in place"},
+                {"label": "Remove Old Files", "detail": f"Delete only the verified files at {outcome['src']}"},
+            ],
+            footer=[("A", "select", True), ("B", "keep", False)],
+        )
+        if cleanup == 1:
+            removed = gamebox_migrate.cleanup_source(outcome["src"], dst_root)
+            run_choice_dialog(
+                pygame, screen, theme,
+                title="Library Switched",
+                subtitle=f"Removed {removed} verified old files from {outcome['src']}.",
+                options=[{"label": "OK", "detail": f"Library is now at {outcome['dst']}"}],
+            )
+            return
+    run_choice_dialog(
+        pygame, screen, theme,
+        title="Library Switched",
+        subtitle=f"The Gamebox Library is now at {outcome['dst']}.",
+        options=[{"label": "OK", "detail": "Old files were kept"}],
+    )
+
+
+def run_storage_gui(config):
+    import pygame
+
+    pygame.init()
+    pygame.joystick.init()
+    for index in range(pygame.joystick.get_count()):
+        pygame.joystick.Joystick(index).init()
+    screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    pygame.display.set_caption("couchpotato-setup storage")
+    width, height = screen.get_size()
+    theme = load_theme(config, width, height)
+    clock = pygame.time.Clock()
+    while True:
+        choice = run_choice_dialog(
+            pygame, screen, theme,
+            title="Gamebox Library Storage",
+            subtitle="View status or move the library between internal storage and an external disk.",
+            options=[
+                {"label": "Library Status", "detail": "Location, device, availability, free space"},
+                {"label": "Move Library to Internal Storage", "detail": gamebox_library.INTERNAL_LIBRARY_ROOT},
+                {"label": "Move Library to an External Disk", "detail": "Adopt a mounted filesystem, then migrate"},
+                {"label": "Back", "detail": "Exit storage management"},
+            ],
+            footer=[("A", "select", True), ("B", "back", False)],
+        )
+        if choice is None or choice == 3:
+            pygame.quit()
+            return 0
+        if choice == 0:
+            lines = [{"icon": "info", "text": line, "tone": "normal"} for line in format_status(config)]
+            status_screen(pygame, screen, theme, lines)
+        elif choice == 1:
+            internal = gamebox_library.ensure_internal_library()
+            run_gui_switch(pygame, screen, theme, config, str(internal.root), None)
+        elif choice == 2:
+            lines = []
+
+            def add_line(icon, text, tone="normal"):
+                lines.append({"icon": icon, "text": text, "tone": tone})
+
+            rom_root = run_external_disk_flow(pygame, screen, theme, config, add_line, save=False)
+            if rom_root:
+                dst_root = gamebox_library.legacy_library(rom_root).root
+                dst_uuid = gamebox_storage.get_mount_uuid(dst_root)
+                run_gui_switch(pygame, screen, theme, config, str(dst_root), dst_uuid)
+
+
+def status_screen(pygame, screen, theme, lines):
+    clock = pygame.time.Clock()
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return
+            if picker_action(pygame, event) in ("confirm", "back"):
+                return
+        theme.draw_log(screen, lines, [("A", "back", True), ("B", "back", False)], time.monotonic())
+        pygame.display.flip()
+        clock.tick(30)
 
 
 def load_theme(config, width, height):
@@ -693,7 +1035,7 @@ def run_adoption_chooser(pygame, screen, theme, candidates):
     return candidates[selected]["id"]
 
 
-def run_external_disk_flow(pygame, screen, theme, config, add_line, storage_runner=None):
+def run_external_disk_flow(pygame, screen, theme, config, add_line, storage_runner=None, save=True):
     if not run_ask_external_disk(pygame, screen, theme):
         return None
     try:
@@ -728,7 +1070,7 @@ def run_external_disk_flow(pygame, screen, theme, config, add_line, storage_runn
         if chosen:
             target = chosen
     try:
-        library = adopt_mounted_library(target, config, storage_runner=storage_runner)
+        library = adopt_mounted_library(target, config, storage_runner=storage_runner, save=save)
         add_line("success", f"Library adopted at {library.root}")
         add_line("info", f"Config saved to {config_path()}", "muted")
         return str(library.rom_root)
@@ -1347,6 +1689,49 @@ def self_test():
         result = run_text_with_availability([], None, 0, retry_config, max_retries=3)
         assert result == 0, "max retries should exit cleanly"
 
+        storage_config_path = root / "storage-config.json"
+        os.environ["COUCHPOTATO_CONFIG"] = str(storage_config_path)
+        with _mock.patch.object(gamebox_storage, "is_user_mount_target", return_value=True), \
+             _mock.patch.object(gamebox_storage, "is_system_mount_target", return_value=False), \
+             _mock.patch.object(gamebox_storage, "get_mount_uuid", return_value="hdd-uuid-1234"):
+            provisional = adopt_mounted_library(str(adopt_root), {}, storage_runner=mock_storage_runner, save=False)
+            assert not storage_config_path.exists(), "provisional adoption must not save config"
+            adopt_mounted_library(str(adopt_root), {}, storage_runner=mock_storage_runner, save=True)
+            assert storage_config_path.exists(), "save=True should persist config"
+
+        src_lib = root / "src-library"
+        gamebox_library.provision_library(src_lib, "src-lib-id")
+        (src_lib / "ROMs" / "gba" / "game.gba").write_bytes(b"rom-bytes")
+        switch_config = {
+            "config_version": 1,
+            "library_root": str(src_lib),
+            "library_id": "src-lib-id",
+            "countdown_seconds": 7,
+        }
+        dst_lib = root / "dst-library"
+        outcome = migrate_to_library(switch_config, str(dst_lib), None)
+        assert outcome["skipped"] is False
+        assert outcome["copied_files"] == 1
+        assert outcome["verified"] is True
+        assert switch_config["library_root"] == str(dst_lib)
+        assert switch_config["countdown_seconds"] == 7, "non-library settings must survive a switch"
+        assert "rom_root" not in switch_config
+        assert json.loads(storage_config_path.read_text())["library_root"] == str(dst_lib), "switch must be saved"
+        assert (dst_lib / "ROMs" / "gba" / "game.gba").read_bytes() == b"rom-bytes"
+        assert (src_lib / "ROMs" / "gba" / "game.gba").exists(), "source files must be kept"
+        same = migrate_to_library(switch_config, str(dst_lib), None)
+        assert same["skipped"] is True, "switching to the active library should be a no-op"
+
+        for key in ("COUCHPOTATO_ROM_ROOT", "GAMEBOX_ROM_ROOT", "GAMEBOX_LIBRARY_ROOT", "GAMEBOX_LIBRARY_ID"):
+            os.environ.pop(key, None)
+        sys.stdin = io.StringIO("")
+        sys.stdin.isatty = lambda: False
+        assert text_confirm("anything?", default=False) is False
+        assert text_confirm("anything?", default=True) is True
+        before_config = storage_config_path.read_bytes()
+        assert run_storage_text(switch_config) == 0, "non-interactive storage should show status only"
+        assert storage_config_path.read_bytes() == before_config, "non-interactive storage must not change config"
+
         invalid_path = root / "invalid.json"
         invalid_path.write_text("{")
         os.environ["COUCHPOTATO_CONFIG"] = str(invalid_path)
@@ -1367,6 +1752,7 @@ def usage():
     print("usage: couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD] [--no-countdown] [--rom-root PATH] [--pick-rom-folder]")
     print("       couchpotato-setup list [--scripts-dir DIR]")
     print("       couchpotato-setup config")
+    print("       couchpotato-setup storage [--no-gui]")
     print("       couchpotato-setup screenshot [OUT_DIR]")
     print("       couchpotato-setup self-test")
 
@@ -1417,7 +1803,7 @@ def run_command(argv):
     try:
         config = load_config()
     except gamebox_library.LibraryUnavailable as exc:
-        if command == "run":
+        if command in ("run", "storage"):
             log(f"saved config could not be read: {exc}")
             return run_config_error_flow(exc, no_gui)
         raise
@@ -1425,6 +1811,13 @@ def run_command(argv):
         print(config_path())
         print(json.dumps(config, indent=2))
         return 0
+    if command == "storage":
+        if no_gui:
+            return run_storage_text(config)
+        try:
+            return run_storage_gui(config)
+        except ImportError:
+            return run_storage_text(config)
     if command != "run":
         usage()
         return 2

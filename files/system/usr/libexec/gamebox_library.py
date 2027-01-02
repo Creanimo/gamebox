@@ -174,6 +174,17 @@ def library_from_settings(settings):
     return Library(root, root / "ROMs", library_id, device_uuid, True)
 
 
+def settings_for_library(library, device_uuid=None):
+    settings = {
+        "config_version": CONFIG_VERSION,
+        "library_root": str(library.root),
+        "library_id": library.library_id,
+    }
+    if device_uuid:
+        settings["library_device_uuid"] = device_uuid
+    return settings
+
+
 def legacy_library(rom_root):
     if not isinstance(rom_root, str) or not rom_root.strip():
         raise LibraryUnavailable("rom_root must be a non-empty string")
