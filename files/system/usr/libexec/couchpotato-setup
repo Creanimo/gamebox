@@ -43,14 +43,26 @@ def load_config():
 
 
 def save_config(config):
+    gamebox_library.validate_settings_dict(config, source="config being saved")
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with tmp.open("w") as handle:
-        handle.write(json.dumps(config, indent=2) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w") as handle:
+            handle.write(json.dumps(config, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        backup = path.with_name(path.name + ".bak")
+        if path.exists() and not backup.exists():
+            backup.write_bytes(path.read_bytes())
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     try:
         dir_fd = os.open(str(path.parent), os.O_RDONLY)
         try:
@@ -466,6 +478,46 @@ def run_text(scripts, handoff, countdown, config=None, all_scripts=None):
     if handoff:
         print(f"couchpotato-setup: handing off to {handoff}", flush=True)
         return subprocess.call(handoff, shell=True)
+    return 0
+
+
+def run_config_error_flow(exc, no_gui):
+    message = str(exc)
+    path = config_path()
+    if no_gui:
+        print(f"couchpotato-setup: saved configuration could not be read: {message}", file=sys.stderr)
+        print(f"Config file: {path}", file=sys.stderr)
+        print("Fix or remove that file, then start again. Steam was not started.", file=sys.stderr)
+        if sys.stdin.isatty():
+            try:
+                input("Press Enter to return to the desktop... ")
+            except EOFError:
+                pass
+        else:
+            log("invalid saved config in non-interactive mode; returning to desktop")
+        return 0
+    try:
+        import pygame
+    except ImportError:
+        return run_config_error_flow(exc, True)
+    pygame.init()
+    pygame.joystick.init()
+    for index in range(pygame.joystick.get_count()):
+        pygame.joystick.Joystick(index).init()
+    screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    pygame.display.set_caption("couchpotato-setup")
+    width, height = screen.get_size()
+    theme = load_theme({}, width, height)
+    run_choice_dialog(
+        pygame, screen, theme,
+        title="Configuration Error",
+        subtitle="The saved couchpotato-setup configuration could not be read. Steam was not started.",
+        options=[{"label": "Return to Desktop", "detail": f"Fix or remove {path}"}],
+        warning=message,
+        footer=[("A", "desktop", True)],
+        title_color=theme.colors["failure"],
+    )
+    pygame.quit()
     return 0
 
 
@@ -1037,6 +1089,24 @@ def self_test():
         assert run_text(discover_scripts(scripts), "/bin/true", 0) == 0
         save_config({"rom_root": "/tmp/roms", "countdown_seconds": 5})
         assert load_config()["rom_root"] == "/tmp/roms"
+        saved_path = Path(os.environ["COUCHPOTATO_CONFIG"])
+        assert (saved_path.stat().st_mode & 0o777) == 0o600, "config should be written 0600"
+        save_config({"rom_root": "/tmp/roms2", "countdown_seconds": 3})
+        assert load_config()["rom_root"] == "/tmp/roms2"
+        backup = saved_path.with_name(saved_path.name + ".bak")
+        assert json.loads(backup.read_text())["rom_root"] == "/tmp/roms", "previous config should be kept as .bak"
+        try:
+            save_config({"config_version": 1, "library_id": "orphan"})
+            raise AssertionError("expected LibraryUnavailable for invalid config")
+        except gamebox_library.LibraryUnavailable:
+            pass
+        assert load_config()["rom_root"] == "/tmp/roms2", "invalid config must not be written"
+        try:
+            save_config({"bad": object()})
+            raise AssertionError("expected TypeError for unserializable config")
+        except TypeError:
+            pass
+        assert not list(root.glob("config.json.*.tmp")), "failed writes must not leave tmp files"
         folder = root / "browse"
         (folder / "sub").mkdir(parents=True)
         entries = list_folder_entries(folder)
@@ -1281,6 +1351,13 @@ def self_test():
         os.environ["COUCHPOTATO_CONFIG"] = str(invalid_path)
         with contextlib.redirect_stderr(io.StringIO()):
             assert main(["couchpotato-setup", "config"]) == 1
+        no_handoff = root / "no-handoff"
+        sys.stdin = io.StringIO("")
+        sys.stdin.isatty = lambda: False
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert main(["couchpotato-setup", "run", "--no-gui", "--no-countdown",
+                         "--handoff", f"touch {no_handoff}"]) == 0
+        assert not no_handoff.exists(), "Steam handoff must not run with an unreadable config"
     print("couchpotato-setup self-test OK")
     return 0
 
@@ -1336,7 +1413,13 @@ def run_command(argv):
         for script in discover_scripts(scripts_dir):
             print(script)
         return 0
-    config = load_config()
+    try:
+        config = load_config()
+    except gamebox_library.LibraryUnavailable as exc:
+        if command == "run":
+            log(f"saved config could not be read: {exc}")
+            return run_config_error_flow(exc, no_gui)
+        raise
     if command == "config":
         print(config_path())
         print(json.dumps(config, indent=2))

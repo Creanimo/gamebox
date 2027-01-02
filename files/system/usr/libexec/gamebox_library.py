@@ -117,6 +117,22 @@ def settings_path():
     return Path(os.environ.get("COUCHPOTATO_CONFIG", Path.home() / ".config/couchpotato-setup/config.json"))
 
 
+def validate_settings_dict(settings, source="settings"):
+    if not isinstance(settings, dict):
+        raise LibraryUnavailable(f"{source} must contain a JSON object")
+    version = settings.get("config_version", 0)
+    if isinstance(version, bool) or not isinstance(version, int) or version not in (0, CONFIG_VERSION):
+        raise LibraryUnavailable(f"unsupported config_version in {source}: {version!r}")
+    library_keys = [key for key in LIBRARY_SETTING_KEYS if key in settings]
+    if library_keys and version != CONFIG_VERSION:
+        raise LibraryUnavailable(f"library settings in {source} require config_version {CONFIG_VERSION}")
+    if library_keys and "library_root" not in settings:
+        raise LibraryUnavailable(f"library settings in {source} require library_root")
+    if library_keys:
+        library_from_settings(settings)
+    return settings
+
+
 def load_settings(path=None):
     path = Path(path) if path else settings_path()
     if path.is_symlink() and not path.exists():
@@ -127,19 +143,7 @@ def load_settings(path=None):
         settings = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         raise LibraryUnavailable(f"could not read settings {path}: {exc}") from exc
-    if not isinstance(settings, dict):
-        raise LibraryUnavailable(f"settings {path} must contain a JSON object")
-    version = settings.get("config_version", 0)
-    if isinstance(version, bool) or not isinstance(version, int) or version not in (0, CONFIG_VERSION):
-        raise LibraryUnavailable(f"unsupported config_version in {path}: {version!r}")
-    library_keys = [key for key in LIBRARY_SETTING_KEYS if key in settings]
-    if library_keys and version != CONFIG_VERSION:
-        raise LibraryUnavailable(f"library settings in {path} require config_version {CONFIG_VERSION}")
-    if library_keys and "library_root" not in settings:
-        raise LibraryUnavailable(f"library settings in {path} require library_root")
-    if library_keys:
-        library_from_settings(settings)
-    return settings
+    return validate_settings_dict(settings, source=str(path))
 
 
 def optional_string(settings, key):

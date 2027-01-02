@@ -79,7 +79,10 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
 - **Library availability UI:** when the configured library is unavailable, a dialog
   offers Retry, Start Steam Anyway (skips library-dependent scripts for the session
   only), and Return to Desktop. The saved location is never changed. Text mode
-  offers the same choices via an `r/s/d` prompt.
+  offers the same choices via an `r/s/d` prompt. If the saved configuration file
+  itself is unreadable or invalid, a Configuration Error dialog offers only Return
+  to Desktop and Steam is never started; the previous config is kept as
+  `config.json.bak` and saves are validated before being written atomically.
 - **Gamebox Library:** the versioned configuration, marker format, availability
   rules, and phased rollout are documented in [docs/gamebox-library.md](docs/gamebox-library.md).
 - **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
