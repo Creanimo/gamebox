@@ -65,8 +65,12 @@ def serialize_object(obj):
     return out
 
 
+def serialize_shortcuts(shortcuts):
+    return b"\x00shortcuts\x00" + serialize_object(shortcuts) + b"\x08\x08"
+
+
 def write_shortcuts(path, shortcuts):
-    data = b"\x00shortcuts\x00" + serialize_object(shortcuts) + b"\x08\x08"
+    data = serialize_shortcuts(shortcuts)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
@@ -191,9 +195,15 @@ def main():
             generated.append(entry)
     ordered = preserved + generated
     shortcuts = {str(index): entry for index, entry in enumerate(ordered)}
-    backup = shortcuts_path.with_name("shortcuts.vdf.gamebox-bak")
-    if shortcuts_path.exists() and not backup.exists():
-        backup.write_bytes(shortcuts_path.read_bytes())
+    new_data = serialize_shortcuts(shortcuts)
+    if shortcuts_path.exists():
+        existing_data = shortcuts_path.read_bytes()
+        if existing_data == new_data:
+            print(f"gamebox-rom-scan: {len(generated)} ROM shortcuts unchanged; skipping write")
+            return 0
+        backup = shortcuts_path.with_name("shortcuts.vdf.gamebox-bak")
+        if not backup.exists():
+            backup.write_bytes(existing_data)
     write_shortcuts(shortcuts_path, shortcuts)
     print(f"gamebox-rom-scan: wrote {len(generated)} ROM shortcuts to {shortcuts_path}")
     return 0
@@ -253,6 +263,12 @@ def self_test():
         assert "Manual Shortcut" in names, "unmanaged shortcut was not preserved"
         assert len(again) == 5, f"expected 5 shortcuts after rescan, got {len(again)}"
         assert len([n for n in names if n.startswith("Test")]) == 4, "managed shortcuts duplicated"
+
+        before_bytes = shortcuts_path.read_bytes()
+        before_mtime = shortcuts_path.stat().st_mtime_ns
+        assert main() == 0, "rescan with no changes should succeed"
+        assert shortcuts_path.read_bytes() == before_bytes, "unchanged rescan altered bytes"
+        assert shortcuts_path.stat().st_mtime_ns == before_mtime, "unchanged rescan rewrote the file"
 
         protected = shortcuts_path.read_bytes()
         os.environ["COUCHPOTATO_ROM_ROOT"] = str(root / "missing" / "ROMs")
