@@ -303,7 +303,7 @@ def ensure_fstab_entry(uuid, mountpoint, fstab_path=FSTAB_PATH, runner=None, fil
         fields = stripped.split()
         if fields and fields[0] == f"UUID={uuid}":
             return False
-    result = runner(["sh", "-c", f"printf '%s\\n' '{entry}' >> {fstab_path}"])
+    result = runner(["tee", "-a", str(fstab_path)], input=entry + "\n")
     if result.returncode != 0:
         detail = result.stderr.strip() or "could not write fstab"
         raise StorageError(f"could not add fstab entry: {detail}")
@@ -313,10 +313,19 @@ def ensure_fstab_entry(uuid, mountpoint, fstab_path=FSTAB_PATH, runner=None, fil
 def remove_fstab_entry(uuid, fstab_path=FSTAB_PATH, runner=None):
     runner = runner or sudo_runner
     fstab_path = Path(fstab_path)
-    result = runner(["sed", "-i", f"/^UUID={uuid} /d", str(fstab_path)])
+    try:
+        current = fstab_path.read_text()
+    except OSError as exc:
+        raise StorageError(f"could not read {fstab_path}: {exc}") from exc
+    prefix = f"UUID={uuid} "
+    kept = [line for line in current.splitlines(keepends=True) if not line.strip().startswith(prefix)]
+    if len(kept) == len(current.splitlines(keepends=True)):
+        return False
+    result = runner(["tee", str(fstab_path)], input="".join(kept))
     if result.returncode != 0:
         detail = result.stderr.strip() or "could not update fstab"
         raise StorageError(f"could not remove fstab entry: {detail}")
+    return True
 
 
 def set_ownership(path, user="gamebox", group="gamebox", runner=None):
@@ -333,15 +342,15 @@ def external_mount_path(uuid):
 
 def provision_external_library(partition, runner=None, confirmed_format=False, filesystem="ext4"):
     runner = runner or sudo_runner
-    if not partition.uuid and not confirmed_format:
+    if not partition.filesystem and not confirmed_format:
         raise StorageConfirmationRequired(
             f"{partition.path} has no existing filesystem; formatting requires explicit confirmation"
         )
-    if not partition.uuid:
+    if not partition.filesystem:
         format_disk(partition.path, filesystem=filesystem, runner=runner, confirmed=confirmed_format)
-        uuid = get_filesystem_uuid(partition.path, runner=default_runner)
+        uuid = get_filesystem_uuid(partition.path, runner=runner)
     else:
-        uuid = partition.uuid
+        uuid = partition.uuid or get_filesystem_uuid(partition.path, runner=runner)
     mountpoint = external_mount_path(uuid)
     mount_partition(partition.path, mountpoint, runner=runner)
     return uuid, mountpoint
@@ -416,9 +425,7 @@ def self_test():
             return MockResult(0)
         if "mkfs" in cmd_str:
             return MockResult(0)
-        if "sh -c" in cmd_str and "fstab" in cmd_str:
-            return MockResult(0)
-        if "sed" in cmd_str:
+        if "tee" in cmd_str:
             return MockResult(0)
         return MockResult(0)
 
@@ -512,9 +519,10 @@ def self_test():
 
         def read_fstab_runner(cmd, **kwargs):
             cmd_str = " ".join(str(c) for c in cmd)
-            if "sh -c" in cmd_str:
+            if "tee" in cmd_str:
+                input_text = kwargs.get("input", "")
                 with fstab2.open("a") as handle:
-                    handle.write("UUID=new-uuid /var/mnt/gamebox/new-uuid ext4 defaults,nofail 0 2\n")
+                    handle.write(input_text)
                 return MockResult(0)
             return MockResult(0)
 
@@ -533,6 +541,70 @@ def self_test():
     uuid, mountpoint = provision_external_library(existing_partition, runner=mock_runner)
     assert uuid == "hdd-uuid-1234"
     assert str(mountpoint) == "/var/mnt/gamebox/hdd-uuid-1234"
+
+    fs_no_uuid = Partition(path="/dev/sda1", name="sda1", size_bytes=2000398934016,
+                           filesystem="ext4", uuid=None)
+    format_calls = []
+
+    def tracking_runner(cmd, **kwargs):
+        cmd_str = " ".join(str(c) for c in cmd)
+        if "mkfs" in cmd_str:
+            format_calls.append(cmd_str)
+        if "blkid" in cmd_str:
+            return MockResult(0, "recovered-uuid\n")
+        return MockResult(0)
+
+    uuid, _ = provision_external_library(fs_no_uuid, runner=tracking_runner)
+    assert len(format_calls) == 0, "partition with filesystem but no UUID must NOT be formatted"
+    assert uuid == "recovered-uuid", "should recover UUID via blkid when partition.uuid is None"
+
+    no_fs_with_uuid = Partition(path="/dev/sdb", name="sdb", size_bytes=4000787030016,
+                                filesystem=None, uuid="some-uuid")
+    expect_error(StorageConfirmationRequired,
+                 lambda: provision_external_library(no_fs_with_uuid, runner=mock_runner))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        fstab3 = Path(tmp) / "fstab3"
+        fstab3.write_text(
+            "UUID=root-uuid / btrfs defaults 0 0\n"
+            "UUID=hdd-uuid-1234 /var/mnt/gamebox/hdd-uuid-1234 ext4 defaults,nofail 0 2\n"
+            "UUID=other-uuid /mnt/other ext4 defaults 0 2\n"
+        )
+
+        def remove_runner(cmd, **kwargs):
+            cmd_str = " ".join(str(c) for c in cmd)
+            if "tee" in cmd_str:
+                fstab3.write_text(kwargs.get("input", ""))
+                return MockResult(0)
+            return MockResult(0)
+
+        removed = remove_fstab_entry("hdd-uuid-1234", fstab_path=fstab3, runner=remove_runner)
+        assert removed is True
+        content = fstab3.read_text()
+        assert "hdd-uuid-1234" not in content, "target entry should be removed"
+        assert "root-uuid" in content, "other entries should be preserved"
+        assert "other-uuid" in content, "other entries should be preserved"
+
+        removed_again = remove_fstab_entry("hdd-uuid-1234", fstab_path=fstab3, runner=remove_runner)
+        assert removed_again is False, "removing nonexistent entry should return False"
+
+    malicious_uuid = "abc'; rm -rf /; '"
+    entry = fstab_entry(malicious_uuid, "/var/mnt/gamebox/test")
+    assert "rm -rf" in entry
+    with tempfile.TemporaryDirectory() as tmp:
+        fstab4 = Path(tmp) / "fstab4"
+        fstab4.write_text("")
+        captured = {}
+
+        def capture_runner(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["input"] = kwargs.get("input", "")
+            return MockResult(0)
+
+        ensure_fstab_entry(malicious_uuid, "/var/mnt/gamebox/test",
+                           fstab_path=fstab4, runner=capture_runner)
+        assert "sh" not in captured["cmd"], "must not use shell for fstab write"
+        assert captured["cmd"][0] == "tee", "must use tee for fstab write"
 
     def failing_runner(cmd, **kwargs):
         return MockResult(1, "", "mock failure")

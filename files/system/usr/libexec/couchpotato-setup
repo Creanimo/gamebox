@@ -132,9 +132,8 @@ def resolve_text_rom_root(config, cli_value, force_picker):
             if choice_id != "internal":
                 chosen_disk = next((c["disk"] for c in choices if c["id"] == choice_id), None)
                 if chosen_disk is not None:
-                    needs_format = not chosen_disk.partitions or not any(
-                        p.filesystem for p in chosen_disk.partitions
-                    )
+                    target = select_target_partition(chosen_disk)
+                    needs_format = not target.filesystem
                     confirmed = False
                     if needs_format:
                         confirmed = text_format_confirmation(chosen_disk)
@@ -308,14 +307,26 @@ def discover_library_choices(storage_runner=None):
     return choices
 
 
+def select_target_partition(disk):
+    if not disk.partitions:
+        return gamebox_storage.Partition(
+            path=disk.path, name=disk.name, size_bytes=disk.size_bytes,
+        )
+    for partition in disk.partitions:
+        if partition.filesystem:
+            return partition
+    return disk.partitions[0]
+
+
 def provision_hdd_library(disk, config, storage_runner=None, confirmed_format=False):
     runner = storage_runner or gamebox_storage.sudo_runner
-    partition = disk.partitions[0] if disk.partitions else gamebox_storage.Partition(
-        path=disk.path, name=disk.name, size_bytes=disk.size_bytes,
-    )
+    eligibility = gamebox_storage.disk_eligibility(disk)
+    if eligibility is not None:
+        raise gamebox_storage.StorageError(f"disk {disk.path} is not eligible: {eligibility}")
+    partition = select_target_partition(disk)
     if not partition.filesystem and not confirmed_format:
         raise gamebox_storage.StorageConfirmationRequired(
-            f"{disk.path} has no filesystem. Formatting will erase all data on this disk."
+            f"{partition.path} has no filesystem. Formatting will erase all data on this partition."
         )
     uuid, mountpoint = gamebox_storage.provision_external_library(
         partition, runner=runner, confirmed_format=confirmed_format,
@@ -627,9 +638,8 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
         if choice_id != "internal":
             chosen_disk = next((c["disk"] for c in choices if c["id"] == choice_id), None)
             if chosen_disk is not None:
-                needs_format = not chosen_disk.partitions or not any(
-                    p.filesystem for p in chosen_disk.partitions
-                )
+                target = select_target_partition(chosen_disk)
+                needs_format = not target.filesystem
                 confirmed = False
                 if needs_format:
                     confirmed = run_format_confirmation(pygame, screen, theme, chosen_disk)
@@ -1096,6 +1106,61 @@ def self_test():
             raise AssertionError("expected StorageConfirmationRequired")
         except gamebox_storage.StorageConfirmationRequired:
             pass
+
+        multi_disk = gamebox_storage.Disk(
+            path="/dev/sdc", name="sdc", size_bytes=4000787030016,
+            model="Multi Disk", transport="sata",
+            partitions=(
+                gamebox_storage.Partition(path="/dev/sdc1", name="sdc1", filesystem=None, uuid=None),
+                gamebox_storage.Partition(path="/dev/sdc2", name="sdc2", filesystem="ext4", uuid="data-uuid"),
+            ),
+        )
+        target = select_target_partition(multi_disk)
+        assert target.path == "/dev/sdc2", "should pick first partition WITH filesystem"
+        assert target.filesystem == "ext4"
+
+        no_fs_disk = gamebox_storage.Disk(
+            path="/dev/sdd", name="sdd", size_bytes=4000787030016,
+            model="NoFS Disk", transport="sata",
+            partitions=(
+                gamebox_storage.Partition(path="/dev/sdd1", name="sdd1", filesystem=None, uuid=None),
+                gamebox_storage.Partition(path="/dev/sdd2", name="sdd2", filesystem=None, uuid=None),
+            ),
+        )
+        target = select_target_partition(no_fs_disk)
+        assert target.path == "/dev/sdd1", "should fall back to first partition when none have filesystems"
+
+        whole_disk = gamebox_storage.Disk(
+            path="/dev/sde", name="sde", size_bytes=4000787030016,
+            model="Whole Disk", transport="sata", partitions=(),
+        )
+        target = select_target_partition(whole_disk)
+        assert target.path == "/dev/sde", "should use whole disk when no partitions exist"
+
+        system_disk = gamebox_storage.Disk(
+            path="/dev/nvme0n1", name="nvme0n1", size_bytes=512110190592,
+            model="System", transport="nvme",
+            partitions=(
+                gamebox_storage.Partition(path="/dev/nvme0n1p1", name="nvme0n1p1",
+                                           filesystem="btrfs", uuid="root", mountpoint="/"),
+            ),
+        )
+        try:
+            provision_hdd_library(system_disk, {}, storage_runner=provision_mock_runner)
+            raise AssertionError("expected StorageError for system disk")
+        except gamebox_storage.StorageError as exc:
+            assert "not eligible" in str(exc), f"expected eligibility error, got: {exc}"
+
+        fs_no_uuid_disk = gamebox_storage.Disk(
+            path="/dev/sdf", name="sdf", size_bytes=4000787030016,
+            model="FSNoUUID", transport="sata",
+            partitions=(
+                gamebox_storage.Partition(path="/dev/sdf1", name="sdf1",
+                                           filesystem="ext4", uuid=None),
+            ),
+        )
+        target = select_target_partition(fs_no_uuid_disk)
+        assert target.filesystem == "ext4", "partition with filesystem but no UUID should not need format"
 
         with _mock.patch("sys.stdin") as mock_stdin:
             mock_stdin.isatty.return_value = False
