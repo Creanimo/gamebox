@@ -85,6 +85,12 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   `config.json.bak` and saves are validated before being written atomically.
 - **Gamebox Library:** the versioned configuration, marker format, availability
   rules, and phased rollout are documented in [docs/gamebox-library.md](docs/gamebox-library.md).
+- **Library app integration:** with a versioned library configured, startup scripts
+  grant Steam flatpak access to `<library_root>/Steam` (add it as a library folder
+  via Steam's guided Settings > Storage) and Kodi flatpak access to `<library_root>`,
+  and idempotently add `Gamebox Movies`/`Gamebox TV`/`Gamebox Music` sources to Kodi.
+  These scripts are library-dependent: they are skipped when the library is
+  unavailable and never run against an invalid library.
 - **CLI:** `couchpotato-setup list`, `couchpotato-setup config`,
   `couchpotato-setup run [--scripts-dir DIR] [--no-gui] [--handoff CMD]
   [--no-countdown] [--rom-root PATH] [--pick-rom-folder]`,
@@ -193,6 +199,7 @@ session of gamebox.
 - [x] Gamebox Library phase 1: versioned configuration and fail-closed ROM scanning
 - [x] Gamebox Library phase 2: internal fallback and startup availability UI
 - [x] Gamebox Library phase 3: external disk adoption via KDE Partition Manager handoff
+- [x] Gamebox Library phase 4: Steam library access, idempotent Kodi media sources
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
@@ -203,7 +210,9 @@ Run the Python self-tests from the repository root:
 
 ```bash
 python3 -B files/system/usr/libexec/gamebox_library.py --self-test
+python3 -B files/system/usr/libexec/gamebox_storage.py --self-test
 python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
+python3 -B files/system/usr/libexec/gamebox-kodi-sources.py --self-test
 python3 -B files/system/usr/libexec/couchpotato-setup self-test
 python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
 ```

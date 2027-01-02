@@ -18,7 +18,7 @@ USER_SCRIPTS_DIR = Path("/etc/couchpotato-setup/scripts")
 DEFAULT_HANDOFF = "/usr/bin/gamebox-couch-mode"
 DEFAULT_ROM_ROOT = gamebox_library.LEGACY_DEFAULT_ROM_ROOT
 EVENTS = ("goal", "progress", "success", "failure")
-LIBRARY_DEPENDENT_SCRIPTS = frozenset({"20-emulation"})
+LIBRARY_DEPENDENT_SCRIPTS = frozenset({"20-emulation", "25-steam-library", "30-kodi-sources"})
 AVAILABILITY_RETRY = "retry"
 AVAILABILITY_STEAM_ANYWAY = "steam-anyway"
 AVAILABILITY_DESKTOP = "desktop"
@@ -1150,6 +1150,7 @@ def self_test():
 
         filtered = filter_library_scripts(found, True)
         assert [s.name for s in filtered] == ["10-ok", "30-fail", "40-never"]
+        assert {"20-emulation", "25-steam-library", "30-kodi-sources"} <= LIBRARY_DEPENDENT_SCRIPTS
         unfiltered = filter_library_scripts(found, False)
         assert len(unfiltered) == len(found)
 

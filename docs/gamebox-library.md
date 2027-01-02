@@ -201,16 +201,16 @@ Implementation notes:
 
 ### Phase 4 — Steam, emulation, and Kodi integration
 
-Status: **not started**
+Status: **complete**
 
 Tasks:
 
-- [ ] Derive emulator and Flatpak filesystem permissions from `library_root`.
-- [ ] Prepare Steam library storage and Flatpak access.
-- [ ] Prefer guided Steam Storage setup initially; automate `libraryfolders.vdf` only after real-hardware validation and only while Steam is stopped.
-- [ ] Preserve existing Steam libraries and internally installed games.
-- [ ] Add idempotent Kodi sources and Flatpak access for media folders.
-- [ ] Prevent Kodi and ROM scans while the library is unavailable.
+- [x] Derive emulator and Flatpak filesystem permissions from `library_root`.
+- [x] Prepare Steam library storage and Flatpak access.
+- [x] Prefer guided Steam Storage setup initially; automate `libraryfolders.vdf` only after real-hardware validation and only while Steam is stopped.
+- [x] Preserve existing Steam libraries and internally installed games.
+- [x] Add idempotent Kodi sources and Flatpak access for media folders.
+- [x] Prevent Kodi and ROM scans while the library is unavailable.
 - [ ] Validate launching ROM shortcuts through Steam from both internal and external libraries.
 
 Exit criteria:
@@ -218,6 +218,14 @@ Exit criteria:
 - ROMs, Steam games, and media use the same configured library root.
 - Application state remains under home.
 - Missing storage does not trigger application library rescans or remove existing configuration.
+
+Implementation notes:
+
+- New library-dependent startup scripts: `25-steam-library` grants the Steam flatpak access to `<library_root>/Steam` and prints guided Storage settings instructions — `libraryfolders.vdf` is deliberately not written automatically; existing Steam libraries and internally installed games are untouched. `30-kodi-sources` grants the Kodi flatpak access to `<library_root>` and runs `gamebox-kodi-sources.py`.
+- `gamebox-kodi-sources.py` resolves and validates the library fail-closed (env identity or saved settings, `provision_internal=False`), creates the `Movies`/`TV`/`Music` folders if missing, and idempotently adds `Gamebox Movies`/`Gamebox TV`/`Gamebox Music` to Kodi's `sources.xml` (atomic write, only when changed, existing custom sources preserved). Legacy `rom_root` mode derives media folders from the ROM root's parent.
+- `LIBRARY_DEPENDENT_SCRIPTS` now covers `20-emulation`, `25-steam-library`, and `30-kodi-sources`: "Start Steam Anyway" skips all of them for the session, and the scanner/Kodi helper independently refuse to run against an unavailable library.
+- Emulator Flatpak permissions continue to be derived from the resolved ROM root, which is `<library_root>/ROMs` in library mode.
+- Verification passed: all Python self-tests (including the new Kodi helper), `bash -n` on the new scripts, compilation, and `git diff --check`. Real-hardware validation of launching ROM shortcuts through Steam from internal and external libraries remains open.
 
 ### Phase 5 — Ongoing storage management and migration
 
@@ -245,6 +253,7 @@ Run the relevant self-tests after every phase:
 python3 -B files/system/usr/libexec/gamebox_library.py --self-test
 python3 -B files/system/usr/libexec/gamebox_storage.py --self-test
 python3 -B files/system/usr/libexec/gamebox-rom-scan.py --self-test
+python3 -B files/system/usr/libexec/gamebox-kodi-sources.py --self-test
 python3 -B files/system/usr/libexec/couchpotato-setup self-test
 python3 -B files/system/usr/libexec/gamebox-core-manager.py --self-test
 ```
@@ -253,10 +262,10 @@ Also run `bash -n` on changed shell scripts and compile changed Python files. GU
 
 ## Current handoff
 
-- Last completed phase: 3 — external disk setup via desktop tools (KDE Partition Manager handoff).
-- Current phase: 4 — Steam, emulation, and Kodi integration.
-- Next action: derive emulator and Flatpak filesystem permissions from `library_root`, prepare Steam library storage, and add idempotent Kodi sources for media folders.
+- Last completed phase: 4 — Steam, emulation, and Kodi integration (guided Steam Storage setup; idempotent Kodi sources).
+- Current phase: 5 — ongoing storage management and migration.
+- Next action: add Settings → Storage (location, device, availability, free space), explicit internal ↔ HDD changes, and checked copy/migrate workflows with free-space validation.
 - Preserve the Phase 1 scanner guard as an independent safety boundary; the Phase 2 UI must never be the only protection against an unavailable-library rescan. The scanner runs with `provision_internal=False` and fails closed.
 - **No destructive disk operations exist in couchpotato-setup.** Format/partition/mount are delegated to KDE Partition Manager. The couch UI only adopts already-mounted filesystems (mkdir + marker write).
 - Legacy migration: `detect_legacy_rom_content()` identifies existing ROM files under `/var/home/gamebox/Emulation/ROMs`. A checked copy/migrate workflow is planned for Phase 5.
-- Steam registration decision: deferred to Phase 4; guided Steam Storage setup is the current recommendation.
+- Steam registration decision: guided Steam Storage setup is the shipped behavior; `libraryfolders.vdf` automation is deferred until real-hardware validation, and only while Steam is stopped.

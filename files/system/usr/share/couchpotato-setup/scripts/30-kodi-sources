@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -oue pipefail
+
+emit() { printf '{"event":"%s","message":"%s"}\n' "$1" "$2"; }
+
+library_root="${GAMEBOX_LIBRARY_ROOT:-}"
+if [ -z "$library_root" ]; then
+  emit goal "Kodi media sources"
+  emit success "No versioned library configured; skipping Kodi sources"
+  exit 0
+fi
+
+helper="${GAMEBOX_KODI_SOURCES:-/usr/libexec/gamebox-kodi-sources.py}"
+
+emit goal "Kodi media sources"
+emit progress "Granting Kodi access to $library_root"
+if ! flatpak override --user --filesystem="$library_root" tv.kodi.Kodi; then
+  emit failure "Could not configure Kodi flatpak access"
+  exit 1
+fi
+
+emit progress "Writing Kodi sources for Movies, TV and Music"
+if ! "$helper"; then
+  emit failure "Kodi source setup failed"
+  exit 1
+fi
+emit success "Kodi media ready"
