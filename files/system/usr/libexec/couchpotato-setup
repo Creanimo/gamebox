@@ -228,6 +228,10 @@ def execute_scripts(scripts, start, emit):
     return None, None
 
 
+def rom_system_names():
+    return tuple(load_mapping().get("systems", {}))
+
+
 def check_library_availability(config, rom_systems=()):
     try:
         library = gamebox_library.resolve_library(settings=config, environ={}, provision_internal=False)
@@ -307,8 +311,15 @@ def adopt_mounted_library(mount_target, config, storage_runner=None):
         raise gamebox_storage.StorageError(f"refusing to adopt non-user mount path: {target}")
     if gamebox_storage.is_system_mount_target(str(target)):
         raise gamebox_storage.StorageError(f"refusing to adopt system mount path: {target}")
-    library = gamebox_library.provision_library(target)
+    try:
+        library = gamebox_library.provision_library(target)
+    except OSError as exc:
+        raise gamebox_storage.StorageError(f"could not provision library at {target}: {exc}") from exc
     uuid = gamebox_storage.get_mount_uuid(target, runner=runner)
+    if not uuid:
+        raise gamebox_storage.StorageError(
+            f"could not identify the filesystem UUID for {target}; refusing to adopt without device identity"
+        )
     for key in gamebox_library.LIBRARY_SETTING_KEYS:
         config.pop(key, None)
     config.pop("rom_root", None)
@@ -316,9 +327,8 @@ def adopt_mounted_library(mount_target, config, storage_runner=None):
         "config_version": gamebox_library.CONFIG_VERSION,
         "library_root": str(target),
         "library_id": library.library_id,
+        "library_device_uuid": uuid,
     }
-    if uuid:
-        settings["library_device_uuid"] = uuid
     config.update(settings)
     save_config(config)
     return library
@@ -358,6 +368,27 @@ def text_adoption_prompt(candidates):
         print(f"Please enter 1-{len(candidates)} or i.", flush=True)
 
 
+def text_subfolder_prompt(target):
+    root = Path(target).resolve()
+    if not sys.stdin.isatty():
+        log(f"no TTY for sub-folder prompt; using mount root {root}")
+        return str(root)
+    try:
+        answer = input(f"Library folder [{root}] (Enter = mount root): ").strip()
+    except EOFError:
+        return str(root)
+    if not answer:
+        return str(root)
+    candidate = Path(answer).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    candidate = candidate.resolve()
+    if candidate != root and root not in candidate.parents:
+        print(f"Path must be inside {root}; using the mount root.", flush=True)
+        return str(root)
+    return str(candidate)
+
+
 def text_external_disk_flow(config, storage_runner=None):
     if not text_ask_external_disk():
         return None
@@ -380,8 +411,9 @@ def text_external_disk_flow(config, storage_runner=None):
     choice = text_adoption_prompt(candidates)
     if choice == "internal":
         return None
+    target = text_subfolder_prompt(choice)
     try:
-        library = adopt_mounted_library(choice, config, storage_runner=storage_runner)
+        library = adopt_mounted_library(target, config, storage_runner=storage_runner)
         print(f"Library adopted at {library.root}", flush=True)
         return str(library.rom_root)
     except gamebox_storage.StorageError as exc:
@@ -442,7 +474,7 @@ def run_text_with_availability(scripts, handoff, countdown, config, max_retries=
     active_scripts = scripts
     retries = 0
     while True:
-        library, error = check_library_availability(config)
+        library, error = check_library_availability(config, rom_system_names())
         if error is None:
             export_rom_root(str(library.rom_root), config)
             return run_text(active_scripts, handoff, countdown, config, all_scripts)
@@ -628,8 +660,23 @@ def run_external_disk_flow(pygame, screen, theme, config, add_line, storage_runn
     choice = run_adoption_chooser(pygame, screen, theme, candidates)
     if choice == "internal":
         return None
+    target = choice
+    location = run_choice_dialog(
+        pygame, screen, theme,
+        title="Library Location",
+        subtitle=f"Use {choice} as the Gamebox Library root?",
+        options=[
+            {"label": "Use mount root", "detail": f"Library at {choice}"},
+            {"label": "Choose a sub-folder", "detail": "Pick a folder inside the mounted filesystem"},
+        ],
+        footer=[("A", "select", True), ("B", "mount root", False)],
+    )
+    if location == 1:
+        chosen = run_folder_picker(pygame, screen, theme, choice, mapping_summary(load_mapping()))
+        if chosen:
+            target = chosen
     try:
-        library = adopt_mounted_library(choice, config, storage_runner=storage_runner)
+        library = adopt_mounted_library(target, config, storage_runner=storage_runner)
         add_line("success", f"Library adopted at {library.root}")
         add_line("info", f"Config saved to {config_path()}", "muted")
         return str(library.rom_root)
@@ -750,7 +797,7 @@ def run_gui(scripts, handoff, countdown_seconds, config, cli_rom_root, force_pic
         threading.Thread(target=execute_scripts, args=(active_scripts, start, events.put), daemon=True).start()
 
     def check_availability():
-        library, error = check_library_availability(config)
+        library, error = check_library_availability(config, rom_system_names())
         if error is None:
             export_rom_root(str(library.rom_root), config)
             add_line("success", f"Library ready: {library.root}", "muted")
@@ -913,6 +960,27 @@ def render_screenshots(out_dir, config):
     ]
     theme.draw_picker(screen, current, entries, 2, mapping_summary(load_mapping()), moment)
     pygame.image.save(screen, str(out / "04-picker.png"))
+    theme.draw_availability(
+        screen,
+        "library root is not an available directory: /var/mnt/gamebox",
+        1,
+        moment,
+    )
+    pygame.image.save(screen, str(out / "05-availability.png"))
+    theme.draw_choice(
+        screen,
+        "Choose Library Location",
+        "Select a mounted filesystem to use as the Gamebox Library.",
+        [
+            {"label": "/mnt/my-hdd", "detail": "ext4 — 1.8 TiB (1.4 TiB free)"},
+            {"label": "/var/mnt/gamebox", "detail": "ext4 — 3.6 TiB (2.7 TiB free)"},
+            {"label": "Use Internal Storage", "detail": "/var/home/gamebox/GameboxLibrary"},
+        ],
+        0,
+        moment,
+        footer=[("A", "select", True), ("B", "internal", False)],
+    )
+    pygame.image.save(screen, str(out / "06-choice.png"))
     pygame.quit()
     for path in sorted(out.glob("*.png")):
         print(path)
@@ -1137,6 +1205,40 @@ def self_test():
                 raise AssertionError("expected StorageError for system path")
             except gamebox_storage.StorageError as exc:
                 assert "system" in str(exc)
+
+        with _mock.patch.object(gamebox_storage, "is_user_mount_target", return_value=True), \
+             _mock.patch.object(gamebox_storage, "is_system_mount_target", return_value=False), \
+             _mock.patch.object(gamebox_storage, "get_mount_uuid", return_value=None):
+            try:
+                adopt_mounted_library(str(adopt_root), {}, storage_runner=mock_storage_runner)
+                raise AssertionError("expected StorageError when UUID is unknown")
+            except gamebox_storage.StorageError as exc:
+                assert "UUID" in str(exc)
+
+        with _mock.patch.object(gamebox_storage, "is_user_mount_target", return_value=True), \
+             _mock.patch.object(gamebox_storage, "is_system_mount_target", return_value=False), \
+             _mock.patch.object(gamebox_library, "provision_library",
+                                side_effect=PermissionError(13, "Read-only file system")):
+            try:
+                adopt_mounted_library(str(adopt_root), {}, storage_runner=mock_storage_runner)
+                raise AssertionError("expected StorageError for provisioning failure")
+            except gamebox_storage.StorageError as exc:
+                assert "provision" in str(exc)
+
+        with _mock.patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = False
+            assert text_subfolder_prompt("/mnt/my-hdd") == "/mnt/my-hdd"
+        sys.stdin = io.StringIO("\n")
+        sys.stdin.isatty = lambda: True
+        assert text_subfolder_prompt("/mnt/my-hdd") == "/mnt/my-hdd"
+        mount = root / "my-hdd"
+        (mount / "sub").mkdir(parents=True)
+        sys.stdin = io.StringIO("sub\n")
+        sys.stdin.isatty = lambda: True
+        assert text_subfolder_prompt(str(mount)) == str(mount / "sub"), "relative sub-folder should resolve inside the mount"
+        sys.stdin = io.StringIO("/etc\n")
+        sys.stdin.isatty = lambda: True
+        assert text_subfolder_prompt(str(mount)) == str(mount), "path outside the mount must be rejected"
 
         with _mock.patch("sys.stdin") as mock_stdin:
             mock_stdin.isatty.return_value = False

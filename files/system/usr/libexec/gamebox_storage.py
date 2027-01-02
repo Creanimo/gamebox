@@ -218,6 +218,8 @@ def is_user_mount_target(target):
 def is_system_mount_target(target):
     if not target:
         return False
+    if is_user_mount_target(target):
+        return False
     for prefix in SYSTEM_MOUNT_PREFIXES:
         if target == prefix:
             return True
@@ -342,6 +344,8 @@ def self_test():
              "size": 2147483648, "avail": 0},
             {"source": "/dev/sdd1", "target": "/mnt/tiny", "fstype": "ext4",
              "size": 1073741824, "avail": 1000000000},
+            {"source": "/dev/sde1", "target": "/var/mnt/gamebox", "fstype": "ext4",
+             "size": 4000787030016, "avail": 3000000000000},
         ]
     })
 
@@ -402,6 +406,8 @@ def self_test():
     assert is_system_mount_target("/home/gamebox")
     assert not is_system_mount_target("/mnt/my-hdd")
     assert not is_system_mount_target("/media/usb")
+    assert not is_system_mount_target("/var/mnt/gamebox"), "user mount prefix must win over /var"
+    assert not is_system_mount_target("/var/mnt/gamebox/library")
 
     mounted = find_mounted_filesystems(runner=mock_runner)
     targets = [m.target for m in mounted]
@@ -412,6 +418,7 @@ def self_test():
     assert "/tmp" not in targets, "tmpfs should be excluded"
     assert "/run/media/gamebox/Fedora-Live" not in targets, "ISO should be excluded"
     assert "/mnt/tiny" not in targets, "tiny filesystem should be excluded"
+    assert "/var/mnt/gamebox" in targets, "/var/mnt user mount should be a candidate"
 
     hdd = next(m for m in mounted if m.target == "/mnt/my-hdd")
     assert hdd.source == "/dev/sda1"

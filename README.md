@@ -64,7 +64,8 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   for formatting and mounting — couchpotato-setup never formats, partitions, or
   mounts disks itself. On return, mounted filesystems under `/mnt`, `/media`,
   `/run/media`, and `/var/mnt` are shown as adoption candidates. Picking one
-  creates the library layout and marker on that path. Declining provisions
+  creates the library layout and marker on that path — either at the mount root
+  or in a chosen sub-folder. Declining provisions
   `/var/home/gamebox/GameboxLibrary` (internal) automatically. Set
   `GAMEBOX_NO_DISK_CHOOSER=1` to skip the external disk prompt.
 - **First-run ROM folder picker:** `--pick-rom-folder` opens a fullscreen folder
@@ -187,7 +188,8 @@ session of gamebox.
 - [x] First-run ROM folder picker with sub-folders and per-user JSON decisions
 - [x] Dark aurora theme, terminal-log UI, configurable accent, 4K scaling, PNG screenshots
 - [x] Gamebox Library phase 1: versioned configuration and fail-closed ROM scanning
-- [ ] Gamebox Library phase 2: internal fallback and startup availability UI
+- [x] Gamebox Library phase 2: internal fallback and startup availability UI
+- [x] Gamebox Library phase 3: external disk adoption via KDE Partition Manager handoff
 - [ ] USB ROM import
 - [ ] First-run screens (Wi-Fi, Wiimote pairing) and more startup scripts
 - [ ] Automatic updates, rollback checks
