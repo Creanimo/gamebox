@@ -46,8 +46,19 @@ def save_config(config):
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(config, indent=2) + "\n")
+    with tmp.open("w") as handle:
+        handle.write(json.dumps(config, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
     tmp.replace(path)
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
     log(f"saved config to {path}")
 
 
@@ -236,7 +247,7 @@ def execute_scripts(scripts, start, emit):
 
 def check_library_availability(config, rom_systems=()):
     try:
-        library = gamebox_library.resolve_library(settings=config, provision_internal=False)
+        library = gamebox_library.resolve_library(settings=config, environ={}, provision_internal=False)
         gamebox_library.validate_library(library, rom_systems)
         return library, None
     except gamebox_library.LibraryUnavailable as exc:
@@ -275,18 +286,19 @@ def should_offer_library_choice(config, storage_runner=None):
         return False
 
 
-def discover_library_choices(storage_runner=None):
+def discover_library_choices(storage_runner=None, disks=None):
     choices = [{
         "id": "internal",
         "label": "Internal Storage",
         "detail": gamebox_library.INTERNAL_LIBRARY_ROOT,
         "disk": None,
     }]
-    try:
-        disks = gamebox_storage.list_disks(runner=storage_runner)
-    except gamebox_storage.StorageError as exc:
-        log(f"disk discovery failed: {exc}")
-        return choices
+    if disks is None:
+        try:
+            disks = gamebox_storage.list_disks(runner=storage_runner)
+        except gamebox_storage.StorageError as exc:
+            log(f"disk discovery failed: {exc}")
+            return choices
     eligible = gamebox_storage.find_eligible_disks(disks)
     for disk in eligible:
         detail_parts = []
@@ -331,10 +343,16 @@ def provision_hdd_library(disk, config, storage_runner=None, confirmed_format=Fa
     uuid, mountpoint = gamebox_storage.provision_external_library(
         partition, runner=runner, confirmed_format=confirmed_format,
     )
-    library = gamebox_library.provision_library(mountpoint)
-    gamebox_storage.set_ownership(mountpoint, runner=runner)
-    gamebox_storage.ensure_fstab_entry(uuid, str(mountpoint), runner=runner)
-    config.clear()
+    try:
+        library = gamebox_library.provision_library(mountpoint)
+        gamebox_storage.set_ownership(mountpoint, runner=runner)
+        gamebox_storage.ensure_fstab_entry(uuid, str(mountpoint), runner=runner)
+    except Exception:
+        gamebox_storage.unmount_partition(mountpoint, runner=runner)
+        raise
+    for key in gamebox_library.LIBRARY_SETTING_KEYS:
+        config.pop(key, None)
+    config.pop("rom_root", None)
     config.update({
         "config_version": gamebox_library.CONFIG_VERSION,
         "library_root": str(mountpoint),
@@ -375,14 +393,11 @@ def text_format_confirmation(disk):
     if not sys.stdin.isatty():
         log("no TTY for format confirmation; aborting")
         return False
-    while True:
-        try:
-            answer = input("Type ERASE to confirm, or anything else to cancel: ").strip()
-        except EOFError:
-            return False
-        if answer == "ERASE":
-            return True
+    try:
+        answer = input("Type ERASE to confirm, or anything else to cancel: ").strip()
+    except EOFError:
         return False
+    return answer == "ERASE"
 
 
 def text_availability_prompt(message):
@@ -433,9 +448,10 @@ def run_text(scripts, handoff, countdown, config=None, all_scripts=None):
     return 0
 
 
-def run_text_with_availability(scripts, handoff, countdown, config):
+def run_text_with_availability(scripts, handoff, countdown, config, max_retries=5):
     all_scripts = scripts
     active_scripts = scripts
+    retries = 0
     while True:
         library, error = check_library_availability(config)
         if error is None:
@@ -444,6 +460,10 @@ def run_text_with_availability(scripts, handoff, countdown, config):
         log(f"library unavailable: {error}")
         choice = text_availability_prompt(error)
         if choice == AVAILABILITY_RETRY:
+            retries += 1
+            if retries >= max_retries:
+                print(f"Maximum retry limit ({max_retries}) reached; returning to desktop.", flush=True)
+                return 0
             continue
         if choice == AVAILABILITY_STEAM_ANYWAY:
             active_scripts = filter_library_scripts(all_scripts, True)
@@ -515,12 +535,15 @@ def run_folder_picker(pygame, screen, theme, start_dir, mapping_lines):
 
 def run_choice_dialog(pygame, screen, theme, title, subtitle, options, warning=None,
                       footer=None, title_color=None):
+    if not options:
+        return None
     clock = pygame.time.Clock()
     selected = 0
     selectable = [i for i, o in enumerate(options)
                   if not (isinstance(o, dict) and o.get("disabled"))]
-    if selectable:
-        selected = selectable[0]
+    if not selectable:
+        return None
+    selected = selectable[0]
     while True:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -1166,6 +1189,41 @@ def self_test():
             mock_stdin.isatty.return_value = False
             assert text_library_location_prompt(choices) == "internal"
             assert text_format_confirmation(hdd_disk) is False
+
+        preserve_config = {"countdown_seconds": 10, "animations": False, "accent": "#FF0000"}
+        with _mock.patch.object(gamebox_storage, "external_mount_path", return_value=hdd_mount), \
+             _mock.patch.object(gamebox_storage, "mount_partition"), \
+             _mock.patch.object(gamebox_storage, "set_ownership"), \
+             _mock.patch.object(gamebox_storage, "ensure_fstab_entry", return_value=True), \
+             _mock.patch.object(gamebox_storage, "provision_external_library",
+                                return_value=("hdd-uuid", hdd_mount)):
+            provision_hdd_library(hdd_disk, preserve_config, storage_runner=provision_mock_runner)
+            assert preserve_config.get("countdown_seconds") == 10, "countdown_seconds was wiped"
+            assert preserve_config.get("animations") is False, "animations was wiped"
+            assert preserve_config.get("accent") == "#FF0000", "accent was wiped"
+            assert preserve_config.get("library_root") == str(hdd_mount)
+
+        os.environ["COUCHPOTATO_ROM_ROOT"] = "/nonexistent/env/override"
+        os.environ["GAMEBOX_LIBRARY_ROOT"] = "/nonexistent/env/library"
+        avail_lib, avail_err = check_library_availability(avail_config)
+        os.environ.pop("COUCHPOTATO_ROM_ROOT", None)
+        os.environ.pop("GAMEBOX_LIBRARY_ROOT", None)
+        assert avail_err is None, f"env vars should not affect availability check: {avail_err}"
+        assert avail_lib is not None
+
+        retry_config = {
+            "config_version": 1,
+            "library_root": str(root / "nonexistent-library"),
+            "library_id": "test-id",
+        }
+        with _mock.patch("sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            mock_stdin.read = None
+            import io as _io
+            sys.stdin = _io.StringIO("r\nr\nr\nr\nr\nr\n")
+            sys.stdin.isatty = lambda: True
+            result = run_text_with_availability([], None, 0, retry_config, max_retries=3)
+            assert result == 0, "max retries should exit cleanly"
 
         invalid_path = root / "invalid.json"
         invalid_path.write_text("{")

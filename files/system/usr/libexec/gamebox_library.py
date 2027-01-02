@@ -80,6 +80,11 @@ def internal_library_settings(root=None, library_id=None):
                 library_id = None
         if not library_id:
             library_id = generate_library_id()
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                write_marker(root, library_id)
+            except OSError:
+                pass
     return {
         "config_version": CONFIG_VERSION,
         "library_root": str(root),
@@ -87,15 +92,25 @@ def internal_library_settings(root=None, library_id=None):
     }
 
 
-def detect_legacy_rom_content(legacy_root=None, environ=None):
+def detect_legacy_rom_content(legacy_root=None, environ=None, max_files=10000):
     environ = os.environ if environ is None else environ
     legacy_root = Path(legacy_root or environ.get("GAMEBOX_LEGACY_ROM_ROOT", LEGACY_DEFAULT_ROM_ROOT))
     if not legacy_root.is_dir():
         return None
-    rom_files = [p for p in legacy_root.rglob("*") if p.is_file()]
-    if not rom_files:
+    file_count = 0
+    truncated = False
+    for path in legacy_root.rglob("*"):
+        if path.is_file():
+            file_count += 1
+            if file_count >= max_files:
+                truncated = True
+                break
+    if file_count == 0:
         return None
-    return {"path": str(legacy_root), "file_count": len(rom_files)}
+    result = {"path": str(legacy_root), "file_count": file_count}
+    if truncated:
+        result["truncated"] = True
+    return result
 
 
 def settings_path():
@@ -403,6 +418,29 @@ def self_test():
         new_id = generate_library_id()
         assert isinstance(new_id, str) and len(new_id) == 32
         assert generate_library_id() != new_id
+
+        corrupt_root = root / "corrupt-marker"
+        corrupt_root.mkdir()
+        (corrupt_root / MARKER_NAME).write_text("not json!!!")
+        settings_a = internal_library_settings(corrupt_root)
+        settings_b = internal_library_settings(corrupt_root)
+        assert settings_a["library_id"] == settings_b["library_id"], \
+            "corrupt marker should produce stable library_id across calls"
+        marker_after = json.loads((corrupt_root / MARKER_NAME).read_text())
+        assert marker_after["library_id"] == settings_a["library_id"], \
+            "generated library_id should be written back to marker"
+
+        many_files_dir = root / "many-files"
+        many_files_dir.mkdir()
+        for i in range(100):
+            (many_files_dir / f"file{i}.rom").write_bytes(b"x")
+        detected = detect_legacy_rom_content(many_files_dir, max_files=50)
+        assert detected is not None
+        assert detected["file_count"] == 50
+        assert detected.get("truncated") is True
+        detected_full = detect_legacy_rom_content(many_files_dir, max_files=200)
+        assert detected_full["file_count"] == 100
+        assert "truncated" not in detected_full
     print("gamebox_library self-test OK")
 
 
