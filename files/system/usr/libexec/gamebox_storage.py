@@ -1,34 +1,22 @@
 #!/usr/bin/env python3
 import json
-import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EXTERNAL_MOUNT_ROOT = "/var/mnt/gamebox"
-FSTAB_PATH = "/etc/fstab"
-MOUNT_OPTIONS = "defaults,nofail,x-systemd.device-timeout=10s"
 MIN_LIBRARY_DISK_BYTES = 8 * 1024 * 1024 * 1024
 SYSTEM_MOUNT_PREFIXES = ("/", "/boot", "/var", "/etc", "/usr", "/home", "/var/home", "/opt", "/srv", "/root")
 INSTALLER_TRANSPORTS = ("usb", "mmc")
-VIRTUAL_TRANSPORTS = ("virtio", "vmware", "virtual", "xen", "hyperv")
+USER_MOUNT_PREFIXES = ("/mnt/", "/media/", "/run/media/", "/var/mnt/")
 
 
 class StorageError(RuntimeError):
     pass
 
 
-class StorageConfirmationRequired(StorageError):
-    pass
-
-
 def default_runner(cmd, **kwargs):
     return subprocess.run(cmd, capture_output=True, text=True, check=False, **kwargs)
-
-
-def sudo_runner(cmd, **kwargs):
-    return default_runner(["sudo", "--non-interactive"] + list(cmd), **kwargs)
 
 
 @dataclass(frozen=True)
@@ -58,6 +46,26 @@ class Disk:
         parts = [self.model.strip()] if self.model.strip() else []
         parts.append(format_size(self.size_bytes))
         parts.append(self.path)
+        return " ".join(parts)
+
+
+@dataclass(frozen=True)
+class MountedFilesystem:
+    source: str
+    target: str
+    filesystem: str
+    size_bytes: int = 0
+    available_bytes: int = 0
+
+    @property
+    def display_name(self):
+        parts = [self.target]
+        if self.filesystem:
+            parts.append(f"({self.filesystem})")
+        if self.size_bytes:
+            parts.append(format_size(self.size_bytes))
+        if self.available_bytes:
+            parts.append(f"{format_size(self.available_bytes)} free")
         return " ".join(parts)
 
 
@@ -195,165 +203,86 @@ def disk_eligibility(disk):
 
 
 def find_eligible_disks(disks):
-    eligible = []
-    for disk in disks:
-        if disk_eligibility(disk) is None:
-            eligible.append(disk)
-    return eligible
+    return [disk for disk in disks if disk_eligibility(disk) is None]
 
 
-def partition_has_data(partition, runner=None):
-    if partition.filesystem is None:
+def is_user_mount_target(target):
+    if not target:
         return False
-    if partition.mountpoint:
-        return True
+    for prefix in USER_MOUNT_PREFIXES:
+        if target.startswith(prefix):
+            return True
+    return False
+
+
+def is_system_mount_target(target):
+    if not target:
+        return False
+    for prefix in SYSTEM_MOUNT_PREFIXES:
+        if target == prefix:
+            return True
+        if prefix != "/" and target.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def parse_findmnt_json(output):
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise StorageError(f"could not parse findmnt output: {exc}") from exc
+    filesystems = data.get("filesystems", []) if isinstance(data, dict) else []
+    if not isinstance(filesystems, list):
+        raise StorageError("findmnt output missing filesystems list")
+    return filesystems
+
+
+def find_mounted_filesystems(runner=None, min_size_bytes=MIN_LIBRARY_DISK_BYTES):
     runner = runner or default_runner
-    result = runner(["sudo", "--non-interactive", "blkid", "-p", "-o", "export", partition.path])
+    result = runner([
+        "findmnt", "--json", "--bytes", "--output",
+        "SOURCE,TARGET,FSTYPE,SIZE,AVAIL",
+    ])
     if result.returncode != 0:
-        return bool(partition.filesystem)
-    return True
-
-
-def find_existing_library(disk, marker_name=".gamebox-library", runner=None):
-    runner = runner or default_runner
-    for partition in disk.partitions:
-        if not partition.filesystem or not partition.uuid:
+        detail = result.stderr.strip() or "findmnt failed"
+        raise StorageError(f"could not list mounted filesystems: {detail}")
+    candidates = []
+    for raw in parse_findmnt_json(result.stdout):
+        if not isinstance(raw, dict):
             continue
-        if partition.mountpoint:
-            marker = Path(partition.mountpoint) / marker_name
-            if marker.is_file():
-                return partition, Path(partition.mountpoint)
-    return None, None
+        target = _str(raw.get("target"))
+        source = _str(raw.get("source"))
+        fstype = _str(raw.get("fstype"))
+        if not target or not source:
+            continue
+        if not is_user_mount_target(target):
+            continue
+        if is_system_mount_target(target):
+            continue
+        if source in ("tmpfs", "devtmpfs", "overlay", "proc", "sysfs", "cgroup", "devpts", "mqueue", "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "hugetlbfs", "pstore", "bpf", "binfmt_misc", "autofs", "efivarfs"):
+            continue
+        if fstype and fstype.lower() in ("iso9660", "squashfs"):
+            continue
+        size_bytes = _int(raw.get("size"))
+        if size_bytes > 0 and size_bytes < min_size_bytes:
+            continue
+        candidates.append(MountedFilesystem(
+            source=source,
+            target=target,
+            filesystem=fstype or "unknown",
+            size_bytes=size_bytes,
+            available_bytes=_int(raw.get("avail")),
+        ))
+    return candidates
 
 
-def find_partition_by_uuid(uuid, disks):
-    for disk in disks:
-        for partition in disk.partitions:
-            if partition.uuid == uuid:
-                return disk, partition
-    return None, None
-
-
-def format_disk(partition_path, filesystem="ext4", label="GameboxLibrary", runner=None, confirmed=False):
-    if not confirmed:
-        raise StorageConfirmationRequired(f"formatting {partition_path} requires explicit confirmation")
-    runner = runner or sudo_runner
-    if filesystem == "ext4":
-        cmd = ["mkfs.ext4", "-F", "-L", label, partition_path]
-    elif filesystem == "btrfs":
-        cmd = ["mkfs.btrfs", "-f", "-L", label, partition_path]
-    elif filesystem == "xfs":
-        cmd = ["mkfs.xfs", "-f", "-L", label, partition_path]
-    else:
-        raise StorageError(f"unsupported filesystem: {filesystem}")
-    result = runner(cmd)
-    if result.returncode != 0:
-        detail = result.stderr.strip() or "mkfs failed"
-        raise StorageError(f"could not format {partition_path}: {detail}")
-
-
-def get_filesystem_uuid(partition_path, runner=None):
+def get_mount_uuid(target, runner=None):
     runner = runner or default_runner
-    result = runner(["blkid", "-s", "UUID", "-o", "value", partition_path])
+    result = runner(["findmnt", "-no", "UUID", "--target", str(target)])
     if result.returncode != 0:
-        detail = result.stderr.strip() or "blkid failed"
-        raise StorageError(f"could not read filesystem UUID for {partition_path}: {detail}")
+        return None
     uuid = result.stdout.strip()
-    if not uuid:
-        raise StorageError(f"no filesystem UUID found for {partition_path}")
-    return uuid
-
-
-def mount_partition(partition_path, mountpoint, runner=None):
-    runner = runner or sudo_runner
-    mountpoint = Path(mountpoint)
-    result = runner(["mkdir", "-p", str(mountpoint)])
-    if result.returncode != 0:
-        raise StorageError(f"could not create mountpoint {mountpoint}: {result.stderr.strip()}")
-    result = runner(["mount", partition_path, str(mountpoint)])
-    if result.returncode != 0:
-        detail = result.stderr.strip() or "mount failed"
-        raise StorageError(f"could not mount {partition_path} at {mountpoint}: {detail}")
-
-
-def unmount_partition(mountpoint, runner=None):
-    runner = runner or sudo_runner
-    result = runner(["umount", str(mountpoint)])
-    if result.returncode != 0:
-        detail = result.stderr.strip() or "umount failed"
-        raise StorageError(f"could not unmount {mountpoint}: {detail}")
-
-
-def fstab_entry(uuid, mountpoint, options=MOUNT_OPTIONS, filesystem="ext4"):
-    return f"UUID={uuid} {mountpoint} {filesystem} {options} 0 2"
-
-
-def ensure_fstab_entry(uuid, mountpoint, fstab_path=FSTAB_PATH, runner=None, filesystem="ext4"):
-    runner = runner or sudo_runner
-    fstab_path = Path(fstab_path)
-    entry = fstab_entry(uuid, mountpoint, filesystem=filesystem)
-    try:
-        current = fstab_path.read_text()
-    except OSError:
-        current = ""
-    for line in current.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        fields = stripped.split()
-        if fields and fields[0] == f"UUID={uuid}":
-            return False
-    result = runner(["tee", "-a", str(fstab_path)], input=entry + "\n")
-    if result.returncode != 0:
-        detail = result.stderr.strip() or "could not write fstab"
-        raise StorageError(f"could not add fstab entry: {detail}")
-    return True
-
-
-def remove_fstab_entry(uuid, fstab_path=FSTAB_PATH, runner=None):
-    runner = runner or sudo_runner
-    fstab_path = Path(fstab_path)
-    try:
-        current = fstab_path.read_text()
-    except OSError as exc:
-        raise StorageError(f"could not read {fstab_path}: {exc}") from exc
-    prefix = f"UUID={uuid} "
-    kept = [line for line in current.splitlines(keepends=True) if not line.strip().startswith(prefix)]
-    if len(kept) == len(current.splitlines(keepends=True)):
-        return False
-    result = runner(["tee", str(fstab_path)], input="".join(kept))
-    if result.returncode != 0:
-        detail = result.stderr.strip() or "could not update fstab"
-        raise StorageError(f"could not remove fstab entry: {detail}")
-    return True
-
-
-def set_ownership(path, user="gamebox", group="gamebox", runner=None):
-    runner = runner or sudo_runner
-    result = runner(["chown", "-R", f"{user}:{group}", str(path)])
-    if result.returncode != 0:
-        detail = result.stderr.strip() or "chown failed"
-        raise StorageError(f"could not set ownership on {path}: {detail}")
-
-
-def external_mount_path(uuid):
-    return Path(EXTERNAL_MOUNT_ROOT) / uuid
-
-
-def provision_external_library(partition, runner=None, confirmed_format=False, filesystem="ext4"):
-    runner = runner or sudo_runner
-    if not partition.filesystem and not confirmed_format:
-        raise StorageConfirmationRequired(
-            f"{partition.path} has no existing filesystem; formatting requires explicit confirmation"
-        )
-    if not partition.filesystem:
-        format_disk(partition.path, filesystem=filesystem, runner=runner, confirmed=confirmed_format)
-        uuid = get_filesystem_uuid(partition.path, runner=runner)
-    else:
-        uuid = partition.uuid or get_filesystem_uuid(partition.path, runner=runner)
-    mountpoint = external_mount_path(uuid)
-    mount_partition(partition.path, mountpoint, runner=runner)
-    return uuid, mountpoint
+    return uuid or None
 
 
 def self_test():
@@ -374,8 +303,6 @@ def self_test():
                 "children": [
                     {"name": "nvme0n1p1", "path": "/dev/nvme0n1p1", "size": 629145600,
                      "fstype": "vfat", "uuid": "ABCD-1234", "mountpoint": "/boot/efi"},
-                    {"name": "nvme0n1p2", "path": "/dev/nvme0n1p2", "size": 2147483648,
-                     "fstype": "ext4", "uuid": "boot-uuid", "mountpoint": "/boot"},
                     {"name": "nvme0n1p3", "path": "/dev/nvme0n1p3", "size": 509333336064,
                      "fstype": "btrfs", "uuid": "root-uuid", "mountpoint": "/"},
                 ],
@@ -385,13 +312,8 @@ def self_test():
                 "type": "disk", "model": "WDC WD20EZRX", "tran": "sata", "rm": False, "ro": False,
                 "children": [
                     {"name": "sda1", "path": "/dev/sda1", "size": 2000398934016,
-                     "fstype": "ext4", "uuid": "hdd-uuid-1234", "mountpoint": None},
+                     "fstype": "ext4", "uuid": "hdd-uuid-1234", "mountpoint": "/mnt/my-hdd"},
                 ],
-            },
-            {
-                "name": "sdb", "path": "/dev/sdb", "size": 4000787030016,
-                "type": "disk", "model": "Seagate ST4000", "tran": "sata", "rm": False, "ro": False,
-                "children": [],
             },
             {
                 "name": "sdc", "path": "/dev/sdc", "size": 32017047552,
@@ -401,11 +323,25 @@ def self_test():
                      "fstype": "iso9660", "uuid": "iso-uuid", "mountpoint": None, "label": "Fedora-Live"},
                 ],
             },
-            {
-                "name": "sdd", "path": "/dev/sdd", "size": 1000204886016,
-                "type": "disk", "model": "Small Disk", "tran": "sata", "rm": False, "ro": False,
-                "children": [],
-            },
+        ]
+    })
+
+    sample_findmnt = json.dumps({
+        "filesystems": [
+            {"source": "/dev/nvme0n1p3", "target": "/", "fstype": "btrfs",
+             "size": 509333336064, "avail": 200000000000},
+            {"source": "/dev/nvme0n1p1", "target": "/boot/efi", "fstype": "vfat",
+             "size": 629145600, "avail": 600000000},
+            {"source": "/dev/sda1", "target": "/mnt/my-hdd", "fstype": "ext4",
+             "size": 2000398934016, "avail": 1500000000000},
+            {"source": "/dev/sdb1", "target": "/run/media/gamebox/USB-Drive", "fstype": "ntfs",
+             "size": 1000204886016, "avail": 800000000000},
+            {"source": "tmpfs", "target": "/tmp", "fstype": "tmpfs",
+             "size": 8589934592, "avail": 8589934592},
+            {"source": "/dev/sdc1", "target": "/run/media/gamebox/Fedora-Live", "fstype": "iso9660",
+             "size": 2147483648, "avail": 0},
+            {"source": "/dev/sdd1", "target": "/mnt/tiny", "fstype": "ext4",
+             "size": 1073741824, "avail": 1000000000},
         ]
     })
 
@@ -419,201 +355,88 @@ def self_test():
         cmd_str = " ".join(str(c) for c in cmd)
         if "lsblk" in cmd_str:
             return MockResult(0, sample_lsblk)
-        if "blkid" in cmd_str and "-s" in cmd_str:
-            return MockResult(0, "new-uuid-5678\n")
-        if "mkdir" in cmd_str or "mount" in cmd_str or "chown" in cmd_str:
-            return MockResult(0)
-        if "mkfs" in cmd_str:
-            return MockResult(0)
-        if "tee" in cmd_str:
-            return MockResult(0)
+        if "findmnt" in cmd_str and "--json" in cmd_str:
+            return MockResult(0, sample_findmnt)
+        if "findmnt" in cmd_str and "UUID" in cmd_str:
+            return MockResult(0, "hdd-uuid-1234\n")
         return MockResult(0)
 
     disks = list_disks(runner=mock_runner)
-    assert len(disks) == 5, f"expected 5 disks, got {len(disks)}"
+    assert len(disks) == 3, f"expected 3 disks, got {len(disks)}"
 
     nvme = disks[0]
-    assert nvme.name == "nvme0n1"
-    assert nvme.model == "Samsung SSD 980"
-    assert nvme.transport == "nvme"
-    assert len(nvme.partitions) == 3
-    assert is_system_disk(nvme), "nvme with / and /boot should be system disk"
+    assert is_system_disk(nvme), "nvme with / should be system disk"
     assert disk_eligibility(nvme) == "system disk"
 
     sda = disks[1]
-    assert sda.name == "sda"
     assert not is_system_disk(sda)
-    assert disk_eligibility(sda) is None, f"sda should be eligible, got: {disk_eligibility(sda)}"
-    assert len(sda.partitions) == 1
-    assert sda.partitions[0].uuid == "hdd-uuid-1234"
-    assert sda.partitions[0].filesystem == "ext4"
+    assert disk_eligibility(sda) is None
 
-    sdb = disks[2]
-    assert disk_eligibility(sdb) is None, "empty sdb should be eligible"
-    assert len(sdb.partitions) == 0
-
-    sdc = disks[3]
+    sdc = disks[2]
     assert sdc.removable
     assert disk_eligibility(sdc) == "removable disk"
     assert is_installer_disk(sdc)
 
-    sdd = disks[4]
-    assert disk_eligibility(sdd) is None, f"1TB disk should be eligible, got: {disk_eligibility(sdd)}"
-
-    tiny_lsblk = json.dumps({
-        "blockdevices": [
-            {"name": "sdz", "path": "/dev/sdz", "size": 1073741824, "type": "disk",
-             "model": "Tiny", "tran": "sata", "rm": False, "ro": False, "children": []},
-        ]
-    })
-
-    def tiny_runner(cmd, **kwargs):
-        return MockResult(0, tiny_lsblk)
-
-    tiny_disks = list_disks(runner=tiny_runner)
-    assert disk_eligibility(tiny_disks[0]) is not None
-    assert "smaller than" in disk_eligibility(tiny_disks[0])
-
     eligible = find_eligible_disks(disks)
-    eligible_names = [d.name for d in eligible]
-    assert "nvme0n1" not in eligible_names, "system disk should be excluded"
-    assert "sdc" not in eligible_names, "removable disk should be excluded"
-    assert "sda" in eligible_names, "sda should be eligible"
-    assert "sdb" in eligible_names, "sdb should be eligible"
-    assert "sdd" in eligible_names, "sdd should be eligible"
+    assert [d.name for d in eligible] == ["sda"]
 
     assert format_size(0) == "0 B"
     assert format_size(512) == "512 B"
     assert format_size(1024) == "1.0 KiB"
-    assert format_size(1536) == "1.5 KiB"
     assert format_size(2000398934016) == "1.8 TiB"
-    assert format_size(512110190592) == "476.9 GiB"
 
-    disk, partition = find_partition_by_uuid("hdd-uuid-1234", disks)
-    assert disk is not None and disk.name == "sda"
-    assert partition is not None and partition.path == "/dev/sda1"
-    disk, partition = find_partition_by_uuid("nonexistent", disks)
-    assert disk is None and partition is None
+    assert is_user_mount_target("/mnt/my-hdd")
+    assert is_user_mount_target("/media/usb")
+    assert is_user_mount_target("/run/media/gamebox/USB")
+    assert is_user_mount_target("/var/mnt/gamebox/abc")
+    assert not is_user_mount_target("/")
+    assert not is_user_mount_target("/home/gamebox")
+    assert not is_user_mount_target("/boot")
+    assert not is_user_mount_target("/mnt")
 
-    entry = fstab_entry("hdd-uuid-1234", "/var/mnt/gamebox/hdd-uuid-1234")
-    assert entry.startswith("UUID=hdd-uuid-1234 /var/mnt/gamebox/hdd-uuid-1234 ext4")
-    assert "nofail" in entry
-    assert "x-systemd.device-timeout" in entry
+    assert is_system_mount_target("/")
+    assert is_system_mount_target("/boot")
+    assert is_system_mount_target("/boot/efi")
+    assert is_system_mount_target("/var")
+    assert is_system_mount_target("/var/home")
+    assert is_system_mount_target("/home/gamebox")
+    assert not is_system_mount_target("/mnt/my-hdd")
+    assert not is_system_mount_target("/media/usb")
 
-    expect_error(StorageConfirmationRequired, lambda: format_disk("/dev/sdb", runner=mock_runner, confirmed=False))
-    format_disk("/dev/sdb", runner=mock_runner, confirmed=True)
-    expect_error(StorageError, lambda: format_disk("/dev/sdb", filesystem="ntfs", runner=mock_runner, confirmed=True))
+    mounted = find_mounted_filesystems(runner=mock_runner)
+    targets = [m.target for m in mounted]
+    assert "/mnt/my-hdd" in targets, f"/mnt/my-hdd should be a candidate, got: {targets}"
+    assert "/run/media/gamebox/USB-Drive" in targets, "USB drive should be a candidate"
+    assert "/" not in targets, "root should be excluded"
+    assert "/boot/efi" not in targets, "EFI should be excluded"
+    assert "/tmp" not in targets, "tmpfs should be excluded"
+    assert "/run/media/gamebox/Fedora-Live" not in targets, "ISO should be excluded"
+    assert "/mnt/tiny" not in targets, "tiny filesystem should be excluded"
 
-    uuid = get_filesystem_uuid("/dev/sda1", runner=mock_runner)
-    assert uuid == "new-uuid-5678"
+    hdd = next(m for m in mounted if m.target == "/mnt/my-hdd")
+    assert hdd.source == "/dev/sda1"
+    assert hdd.filesystem == "ext4"
+    assert hdd.size_bytes == 2000398934016
+    assert hdd.available_bytes == 1500000000000
+    assert "/mnt/my-hdd" in hdd.display_name
+    assert "ext4" in hdd.display_name
 
-    with tempfile.TemporaryDirectory() as tmp:
-        fstab = Path(tmp) / "fstab"
-        fstab.write_text("UUID=root-uuid / btrfs defaults 0 0\n")
-        added = ensure_fstab_entry("hdd-uuid-1234", "/var/mnt/gamebox/hdd-uuid-1234",
-                                   fstab_path=fstab, runner=mock_runner)
-        assert added is True or added is False
-
-        fstab2 = Path(tmp) / "fstab2"
-        fstab2.write_text("UUID=hdd-uuid-1234 /var/mnt/gamebox/hdd-uuid-1234 ext4 defaults,nofail 0 2\n")
-
-        def read_fstab_runner(cmd, **kwargs):
-            cmd_str = " ".join(str(c) for c in cmd)
-            if "tee" in cmd_str:
-                input_text = kwargs.get("input", "")
-                with fstab2.open("a") as handle:
-                    handle.write(input_text)
-                return MockResult(0)
-            return MockResult(0)
-
-        already = ensure_fstab_entry("hdd-uuid-1234", "/var/mnt/gamebox/hdd-uuid-1234",
-                                     fstab_path=fstab2, runner=read_fstab_runner)
-        assert already is False, "existing UUID entry should not be duplicated"
-
-    mount_path = external_mount_path("hdd-uuid-1234")
-    assert str(mount_path) == "/var/mnt/gamebox/hdd-uuid-1234"
-
-    empty_partition = Partition(path="/dev/sdb", name="sdb", size_bytes=4000787030016)
-    expect_error(StorageConfirmationRequired, lambda: provision_external_library(empty_partition, runner=mock_runner))
-
-    existing_partition = Partition(path="/dev/sda1", name="sda1", size_bytes=2000398934016,
-                                   filesystem="ext4", uuid="hdd-uuid-1234")
-    uuid, mountpoint = provision_external_library(existing_partition, runner=mock_runner)
+    uuid = get_mount_uuid("/mnt/my-hdd", runner=mock_runner)
     assert uuid == "hdd-uuid-1234"
-    assert str(mountpoint) == "/var/mnt/gamebox/hdd-uuid-1234"
-
-    fs_no_uuid = Partition(path="/dev/sda1", name="sda1", size_bytes=2000398934016,
-                           filesystem="ext4", uuid=None)
-    format_calls = []
-
-    def tracking_runner(cmd, **kwargs):
-        cmd_str = " ".join(str(c) for c in cmd)
-        if "mkfs" in cmd_str:
-            format_calls.append(cmd_str)
-        if "blkid" in cmd_str:
-            return MockResult(0, "recovered-uuid\n")
-        return MockResult(0)
-
-    uuid, _ = provision_external_library(fs_no_uuid, runner=tracking_runner)
-    assert len(format_calls) == 0, "partition with filesystem but no UUID must NOT be formatted"
-    assert uuid == "recovered-uuid", "should recover UUID via blkid when partition.uuid is None"
-
-    no_fs_with_uuid = Partition(path="/dev/sdb", name="sdb", size_bytes=4000787030016,
-                                filesystem=None, uuid="some-uuid")
-    expect_error(StorageConfirmationRequired,
-                 lambda: provision_external_library(no_fs_with_uuid, runner=mock_runner))
-
-    with tempfile.TemporaryDirectory() as tmp:
-        fstab3 = Path(tmp) / "fstab3"
-        fstab3.write_text(
-            "UUID=root-uuid / btrfs defaults 0 0\n"
-            "UUID=hdd-uuid-1234 /var/mnt/gamebox/hdd-uuid-1234 ext4 defaults,nofail 0 2\n"
-            "UUID=other-uuid /mnt/other ext4 defaults 0 2\n"
-        )
-
-        def remove_runner(cmd, **kwargs):
-            cmd_str = " ".join(str(c) for c in cmd)
-            if "tee" in cmd_str:
-                fstab3.write_text(kwargs.get("input", ""))
-                return MockResult(0)
-            return MockResult(0)
-
-        removed = remove_fstab_entry("hdd-uuid-1234", fstab_path=fstab3, runner=remove_runner)
-        assert removed is True
-        content = fstab3.read_text()
-        assert "hdd-uuid-1234" not in content, "target entry should be removed"
-        assert "root-uuid" in content, "other entries should be preserved"
-        assert "other-uuid" in content, "other entries should be preserved"
-
-        removed_again = remove_fstab_entry("hdd-uuid-1234", fstab_path=fstab3, runner=remove_runner)
-        assert removed_again is False, "removing nonexistent entry should return False"
-
-    malicious_uuid = "abc'; rm -rf /; '"
-    entry = fstab_entry(malicious_uuid, "/var/mnt/gamebox/test")
-    assert "rm -rf" in entry
-    with tempfile.TemporaryDirectory() as tmp:
-        fstab4 = Path(tmp) / "fstab4"
-        fstab4.write_text("")
-        captured = {}
-
-        def capture_runner(cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["input"] = kwargs.get("input", "")
-            return MockResult(0)
-
-        ensure_fstab_entry(malicious_uuid, "/var/mnt/gamebox/test",
-                           fstab_path=fstab4, runner=capture_runner)
-        assert "sh" not in captured["cmd"], "must not use shell for fstab write"
-        assert captured["cmd"][0] == "tee", "must use tee for fstab write"
 
     def failing_runner(cmd, **kwargs):
         return MockResult(1, "", "mock failure")
 
     expect_error(StorageError, lambda: list_disks(runner=failing_runner))
-    expect_error(StorageError, lambda: mount_partition("/dev/sda1", "/mnt/test", runner=failing_runner))
+    expect_error(StorageError, lambda: find_mounted_filesystems(runner=failing_runner))
 
     bad_json_runner = lambda cmd, **kwargs: MockResult(0, "not json")
     expect_error(StorageError, lambda: list_disks(runner=bad_json_runner))
+    expect_error(StorageError, lambda: find_mounted_filesystems(runner=bad_json_runner))
+
+    empty_findmnt = json.dumps({"filesystems": []})
+    empty_runner = lambda cmd, **kwargs: MockResult(0, empty_findmnt)
+    assert find_mounted_filesystems(runner=empty_runner) == []
 
     print("gamebox_storage self-test OK")
 

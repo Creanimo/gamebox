@@ -59,13 +59,14 @@ off to `/usr/bin/gamebox-couch-mode` (gamescope + Big Picture).
   (`rom_root` for legacy setups, `library_root` for versioned Gamebox Libraries, and
   `countdown_seconds`). `couchpotato-setup config` prints the file path and current
   contents.
-- **Library location chooser:** if `library_root` and `rom_root` are unset and
-  eligible HDDs are detected, a dialog offers Internal Storage alongside each
-  discovered HDD. Selecting an unformatted HDD requires typing `ERASE` (text mode)
-  or confirming via a warning dialog (GUI). Declining or picking Internal provisions
-  `/var/home/gamebox/GameboxLibrary` automatically. Set `GAMEBOX_NO_DISK_CHOOSER=1`
-  to skip HDD discovery. HDD libraries mount at `/var/mnt/gamebox/<uuid>` with a
-  `nofail` fstab entry for non-blocking boot.
+- **External disk setup:** on first setup, the user is asked whether they want to
+  use an external disk. If yes, KDE Partition Manager (or GNOME Disks) is launched
+  for formatting and mounting — couchpotato-setup never formats, partitions, or
+  mounts disks itself. On return, mounted filesystems under `/mnt`, `/media`,
+  `/run/media`, and `/var/mnt` are shown as adoption candidates. Picking one
+  creates the library layout and marker on that path. Declining provisions
+  `/var/home/gamebox/GameboxLibrary` (internal) automatically. Set
+  `GAMEBOX_NO_DISK_CHOOSER=1` to skip the external disk prompt.
 - **First-run ROM folder picker:** `--pick-rom-folder` opens a fullscreen folder
   browser for explicit legacy ROM folder selection. D-pad/arrow keys navigate,
   A/Enter enters a sub-folder or confirms "[Use this folder]", B/Esc cancels to the

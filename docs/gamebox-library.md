@@ -164,40 +164,40 @@ Implementation notes:
 - Existing `rom_root` configurations continue in legacy mode untouched. `detect_legacy_rom_content()` identifies existing ROM files under the legacy default path for future migration workflows.
 - Verification passed: all four Python self-tests, compilation of changed Python files, `bash -n` for shell scripts, and `git diff --check`. Real HDD, mount, and gamepad testing remains for Phase 3.
 
-### Phase 3 — HDD discovery, provisioning, and first-boot onboarding
+### Phase 3 — External disk setup via desktop tools, first-boot onboarding
 
-Status: **complete** (self-tests with mocked hardware; real-hardware validation still required)
+Status: **complete**
+
+**Design decision:** Disk formatting, partitioning, and mounting are **never** performed by couchpotato-setup. These destructive operations are handed off to KDE Partition Manager (or GNOME Disks), which provides mature, well-tested confirmation flows. The couch UI only adopts already-mounted filesystems — its only write operations are `mkdir` and writing a marker file.
 
 Tasks:
 
-- [x] Add privileged storage helpers for discovery, formatting, persistent mounting, ownership, and folder creation.
-- [x] Exclude system, installer, and removable disks from automatic recommendations.
-- [x] Handle multiple disks and existing filesystems without silent selection or erasure.
-- [x] Require separate confirmation before erasing any disk.
-- [x] Mount external libraries by filesystem UUID with non-blocking boot behavior.
-- [x] Generate and store the library ID and marker.
-- [x] Replace the first-run ROM-folder question with a Gamebox Library location choice.
-- [x] Test fresh install, reboot persistence, cancellation, existing data, and multiple-disk cases (via mocked command runner; real-hardware testing still needed).
+- [x] Ask the user on first setup whether they want to use an external disk (no automatic HDD detection).
+- [x] Hand off to KDE Partition Manager for disk formatting, partitioning, and mounting.
+- [x] On return, discover mounted filesystems under user-accessible paths (`/mnt`, `/media`, `/run/media`, `/var/mnt`).
+- [x] Let the user pick a mounted filesystem to adopt as the Gamebox Library.
+- [x] Adopt flow only creates the standard layout + marker on the mounted path — no formatting, no mounting, no fstab editing.
+- [x] Generate and store the library ID and marker on the adopted filesystem.
+- [x] Declining external setup leaves the Phase 2 internal fallback fully functional.
+- [x] A suddenly unavailable HDD still triggers the Phase 2 availability warning and halts the jump into Steam.
 
 Exit criteria:
 
-- A user can set up one eligible HDD from the couch UI without using a shell. *(UI implemented; real-hardware validation pending.)*
-- No destructive action occurs without explicit confirmation. *(Enforced by `StorageConfirmationRequired` and typed `ERASE` confirmation.)*
-- The configured library survives reboot and validates after mounting. *(fstab entry with `nofail` + UUID mount; real reboot testing pending.)*
-- Declining setup leaves the Phase 2 internal fallback fully functional. *(Verified by self-tests.)*
+- No destructive disk operation (format, partition, mount, fstab) exists anywhere in couchpotato-setup or its helper modules.
+- A user can adopt an already-mounted HDD from the couch UI without using a shell.
+- Declining setup leaves the Phase 2 internal fallback fully functional.
+- An unavailable HDD produces the availability screen and never invokes the scanner.
 
 Implementation notes:
 
-- New module `files/system/usr/libexec/gamebox_storage.py` owns block device discovery (`lsblk --json`), eligibility filtering, partition inspection, formatting, mounting, fstab management, and ownership. All subprocess calls go through an injectable `runner` for testing; production uses `sudo --non-interactive` for privileged operations (the gamebox user has passwordless sudo per `sudoers.d/gamebox`).
-- Eligibility rules: excludes system disks (any partition mounted at `/`, `/boot`, `/var`, `/etc`, `/usr`, `/home`, `/var/home`, `/opt`, `/srv`, `/root`), removable disks, installer media (ISO9660 or label heuristics), read-only disks, and disks smaller than 8 GiB.
-- `Disk` and `Partition` dataclasses carry device path, size, model, transport, filesystem, UUID, and mountpoint. `Disk.display_name` combines model + human-readable size + path for UI display.
-- Formatting requires `confirmed=True` — `format_disk()` raises `StorageConfirmationRequired` otherwise. The GUI shows a dedicated confirmation dialog with a warning; text mode requires typing `ERASE`.
-- External libraries mount at `/var/mnt/gamebox/<uuid>`. fstab entries use `defaults,nofail,x-systemd.device-timeout=10s` for non-blocking boot. `ensure_fstab_entry()` is idempotent (skips if UUID already present).
-- `provision_hdd_library()` in `couchpotato-setup` orchestrates: mount → `gamebox_library.provision_library()` (creates layout + marker) → `chown gamebox:gamebox` → fstab entry → save config with `library_root`, `library_id`, `library_device_uuid`.
-- `should_offer_library_choice()` returns True only when no library/legacy config exists AND eligible disks are found. `GAMEBOX_NO_DISK_CHOOSER=1` env var disables the chooser (used in self-tests).
-- GUI: `run_choice_dialog()` is a generic navigable option list (skips disabled entries). `run_library_location_chooser()` offers Internal + each eligible HDD + "Decide later". `run_format_confirmation()` shows a red warning dialog with Cancel / ERASE options. Theme gains `draw_choice()` with title, subtitle, warning banner, scrollable options, and focus rings.
-- Text mode: `text_library_location_prompt()` offers numbered choices; `text_format_confirmation()` requires typing `ERASE`. Non-interactive mode defaults to internal storage.
-- Verification passed: all five Python self-tests (including new `gamebox_storage.py`), compilation, `bash -n`, `git diff --check`. **Real-hardware or VM testing is still required** for actual disk formatting, mounting, fstab persistence, and reboot validation.
+- `gamebox_storage.py` is now **read-only discovery only**. It owns `list_disks()` (via `lsblk --json`), `find_mounted_filesystems()` (via `findmnt --json`), eligibility filtering, and size formatting. All formatting, mounting, fstab, and ownership code has been removed.
+- `MountedFilesystem` dataclass carries source device, mount target, filesystem type, size, and available space.
+- Mounted filesystem discovery filters to user-accessible prefixes (`/mnt`, `/media`, `/run/media`, `/var/mnt`) and excludes system mounts. Minimum size filter (8 GiB) applies.
+- First-setup flow: ask "Set up an external disk?" → if yes, launch `partitionmanager` (fallback: `gnome-disks`) → wait for user to return → rescan mounted filesystems → show candidates + internal option → user picks → adopt.
+- Adoption (`adopt_mounted_library()`) validates the mountpoint, creates the standard layout via `gamebox_library.provision_library()`, and saves config with `library_root`, `library_id`, and `library_device_uuid` (resolved via `findmnt`). No sudo is needed — the user mounted the filesystem through the desktop tool.
+- The Phase 2 availability UI is unchanged. If the adopted HDD becomes unavailable (unplugged, unmounted), the availability dialog appears and the scanner is never invoked.
+- `GAMEBOX_NO_DISK_CHOOSER=1` env var skips the external disk prompt entirely (used in self-tests and for users who only want internal storage).
+- GUI uses `run_choice_dialog()` for all choices. Text mode uses simple `y/N` and numbered prompts. Non-interactive mode defaults to internal storage.
 
 ### Phase 4 — Steam, emulation, and Kodi integration
 
@@ -253,10 +253,10 @@ Also run `bash -n` on changed shell scripts and compile changed Python files. GU
 
 ## Current handoff
 
-- Last completed phase: 3 — HDD discovery, provisioning, and first-boot onboarding (self-tests only; real-hardware validation pending).
+- Last completed phase: 3 — external disk setup via desktop tools (KDE Partition Manager handoff).
 - Current phase: 4 — Steam, emulation, and Kodi integration.
 - Next action: derive emulator and Flatpak filesystem permissions from `library_root`, prepare Steam library storage, and add idempotent Kodi sources for media folders.
 - Preserve the Phase 1 scanner guard as an independent safety boundary; the Phase 2 UI must never be the only protection against an unavailable-library rescan. The scanner runs with `provision_internal=False` and fails closed.
-- **Real-hardware testing needed for Phase 3:** actual disk formatting, mounting by UUID, fstab persistence across reboots, and the full couch-UI provisioning flow on a machine with a spare HDD.
+- **No destructive disk operations exist in couchpotato-setup.** Format/partition/mount are delegated to KDE Partition Manager. The couch UI only adopts already-mounted filesystems (mkdir + marker write).
 - Legacy migration: `detect_legacy_rom_content()` identifies existing ROM files under `/var/home/gamebox/Emulation/ROMs`. A checked copy/migrate workflow is planned for Phase 5.
 - Steam registration decision: deferred to Phase 4; guided Steam Storage setup is the current recommendation.
